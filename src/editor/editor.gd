@@ -789,7 +789,7 @@ func _open_default() -> void:
 	var last := String(_settings.get("last", ""))
 	if last != "" and FileAccess.file_exists(last) and rig.load_file(last) == OK:
 		return
-	var p := ProjectSettings.globalize_path("res://patch.json")
+	var p := "res://patch.json"
 	if FileAccess.file_exists(p):
 		var files := LibraryPopover.scan()
 		var errs := rig.import_patch_json(FileAccess.get_file_as_string(p), func(key: String) -> Dictionary:

@@ -26,7 +26,7 @@ static func search_dirs() -> Array:
 	if home == "":
 		home = OS.get_environment("USERPROFILE")
 	return [
-		[ProjectSettings.globalize_path("res://fixtures"), "Pult Vis"],
+		["res://fixtures", "Pult Vis"],
 		[ProjectSettings.globalize_path("user://library"), "Imported"],
 		[home.path_join("Documents/CODE/pult/library/types"), "Pult library"],
 		[home.path_join("Documents/CODE/pult/fixtures"), "Pult library"],

@@ -40,7 +40,7 @@ func _ready() -> void:
 
 func _find_patch() -> String:
 	# Next to the app first (exported builds), then the project folder.
-	for p in [OS.get_executable_path().get_base_dir().path_join("patch.json"), ProjectSettings.globalize_path("res://patch.json")]:
+	for p in [OS.get_executable_path().get_base_dir().path_join("patch.json"), "res://patch.json"]:
 		if FileAccess.file_exists(p):
 			return p
 	return ""
@@ -85,7 +85,7 @@ func _load_patch() -> void:
 	if typeof(data) != TYPE_DICTIONARY:
 		_errors.append("patch.json is not valid JSON")
 		return
-	var dirs: Array = [ProjectSettings.globalize_path("res://fixtures"), _patch_path.get_base_dir().path_join("fixtures")]
+	var dirs: Array = ["res://fixtures", _patch_path.get_base_dir().path_join("fixtures")]
 	for s in data.get("search", []):
 		dirs.append(_expand(String(s)))
 	var files := _gdtf_files(dirs)

@@ -166,11 +166,17 @@ static func num_field(prefix: String, value, on_set: Callable, color := DIM, fmt
 	var st := box(FIELD, EDGE, 5)
 	st.content_margin_left = 8 + prefix.length() * 9
 	e.add_theme_stylebox_override("normal", st)
-	var orig := e.text
+	var orig := [e.text]
 	var apply := func(_t = null):
 		var t := e.text.strip_edges()
-		if t != orig and t.is_valid_float():
+		if t != orig[0] and t.is_valid_float():
+			orig[0] = t
 			on_set.call(float(t))
-	e.text_submitted.connect(apply)
+		elif t != orig[0]:
+			e.text = orig[0]  # not a number: back to the value
+	e.text_submitted.connect(func(t):
+		apply.call(t)
+		e.release_focus())
 	e.focus_exited.connect(apply)
 	return e
+

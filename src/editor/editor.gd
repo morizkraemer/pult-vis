@@ -178,8 +178,12 @@ func _build_top_bar() -> PanelContainer:
 	return p
 
 
+var _live_switches: Array = []
+
 func _edit_live_switch() -> HBoxContainer:
-	return UI.segmented([[false, "Edit"], [true, "Live"]], live, func(v): set_live(v))
+	var sw := UI.segmented([[false, "Edit"], [true, "Live"]], live, func(v): set_live(v))
+	_live_switches.append(sw)
+	return sw
 
 
 # ---------------------------------------------------------------- side panel
@@ -500,7 +504,13 @@ func _rebuild_selection_panel() -> void:
 		name_e.text = items[0].name
 		name_e.placeholder_text = "Name"
 		name_e.custom_minimum_size = Vector2(0, 34)
-		name_e.text_submitted.connect(func(t): rig.update(items[0].uid, {"name": t}))
+		var commit := func(_t = null):
+			if name_e.text.strip_edges() != "" and rig.get_item(items[0].uid).get("name", "") != name_e.text:
+				rig.update(items[0].uid, {"name": name_e.text.strip_edges()})
+		name_e.text_submitted.connect(func(t):
+			commit.call(t)
+			name_e.release_focus())
+		name_e.focus_exited.connect(commit)
 		_sel_box.add_child(name_e)
 	if fx.size() > 0:
 		_live_lbl = UI.label("", Color("#aab2bd"), 12)
@@ -764,6 +774,11 @@ func spread_selection() -> void:
 
 func set_live(on: bool) -> void:
 	live = on
+	# Both Edit/Live switches (top bar, live overlay) show the current mode,
+	# also when it changed by key (L, Esc).
+	for sw in _live_switches:
+		(sw.get_child(0) as Button).set_pressed_no_signal(not on)
+		(sw.get_child(1) as Button).set_pressed_no_signal(on)
 	_side.visible = not on
 	_top.visible = not on
 	_live_bar.visible = on
@@ -788,8 +803,7 @@ func _build_live_overlay() -> void:
 	var h := UI.hbox(6)
 	h.position = Vector2(10, 52)
 	_live_bar.add_child(h)
-	var sw := UI.segmented([[false, "Edit"], [true, "Live"]], true, func(v): set_live(v))
-	h.add_child(sw)
+	h.add_child(_edit_live_switch())
 	for v in [["FOH", "front"], ["Top", "top"], ["Side", "side"]]:
 		var view: String = v[1]
 		h.add_child(UI.button(v[0], func(): panes[1].orbit.set_view(view), false, 56))
@@ -841,11 +855,16 @@ func _recall_cam(key: String) -> void:
 	o._target = Vector3(c[3], c[4], c[5])
 
 
+var _toast_n := 0
+
 func toast(t: String) -> void:
 	_toast.text = t
 	_toast.visible = true
 	_toast.position = Vector2(size.x * 0.5 - 150, size.y - 60)
-	get_tree().create_timer(2.0).timeout.connect(func(): _toast.visible = false)
+	_toast_n += 1
+	var n := _toast_n
+	# Only the newest toast's timer hides it (an older one must not cut it short).
+	get_tree().create_timer(2.0).timeout.connect(func(): if n == _toast_n: _toast.visible = false)
 
 
 # ---------------------------------------------------------------- files
@@ -988,7 +1007,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if k == null or not k.pressed or k.echo:
 		return
 	var cmd := k.ctrl_pressed or k.meta_pressed
-	if cmd and k.keycode in [KEY_EQUAL, KEY_PLUS, KEY_KP_ADD]:
+	if live and not (k.keycode in [KEY_L, KEY_ESCAPE, KEY_EQUAL, KEY_PLUS, KEY_KP_ADD, KEY_MINUS, KEY_KP_SUBTRACT, KEY_0, KEY_KP_0, KEY_S]):
+		return  # Live mode shows the show: no edits behind the user's back
+	if live and k.keycode == KEY_ESCAPE:
+		set_live(false)
+	elif cmd and k.keycode in [KEY_EQUAL, KEY_PLUS, KEY_KP_ADD]:
 		_step_ui_scale(0.1)
 	elif cmd and k.keycode in [KEY_MINUS, KEY_KP_SUBTRACT]:
 		_step_ui_scale(-0.1)

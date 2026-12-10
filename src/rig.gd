@@ -69,6 +69,17 @@ func next_free_address(universe: int, channels: int, after := 1, ignore: Array =
 	return a if a + channels - 1 <= 512 else 0
 
 
+## [universe, address] for `channels` channels: the first free gap from
+## `after` in `universe`, else the next universe that has room.
+func next_free_patch(universe: int, channels: int, after := 1) -> Array:
+	var u := universe
+	var a := next_free_address(u, channels, after)
+	while a == 0 and u < universe + 64 and channels <= 512:
+		u += 1
+		a = next_free_address(u, channels)
+	return [u, a] if a > 0 else [universe, 1]
+
+
 ## uid -> reason for every fixture whose channels overlap another's, run past
 ## 512 or share an ID.
 func conflicts() -> Dictionary:
@@ -135,7 +146,9 @@ func add_fixture(gdtf: String, type_name: String, mode: String, channels: int, p
 	if not item.has("id"):
 		item.id = next_free_id()
 	if not item.has("address"):
-		item.address = maxi(next_free_address(u, channels), 1)
+		var ua := next_free_patch(u, channels)
+		item.universe = ua[0]
+		item.address = ua[1]
 	if not item.has("name"):
 		item.name = "%s %d" % [type_name, item.id]
 	return add(item)
@@ -183,7 +196,9 @@ func duplicate_items(uids: Array, offset := Vector3.ZERO) -> Array:
 		it.pos = [p[0] + offset.x, p[1] + offset.y, p[2] + offset.z]
 		if it.kind == "fixture":
 			it.id = next_free_id(int(src.id))
-			it.address = maxi(next_free_address(int(it.universe), int(it.channels), int(src.address)), 1)
+			var ua := next_free_patch(int(it.universe), int(it.channels), int(src.address))
+			it.universe = ua[0]
+			it.address = ua[1]
 			it.name = _bump_name(String(src.name), int(src.id), int(it.id))
 		out.append(add(it))
 	end()

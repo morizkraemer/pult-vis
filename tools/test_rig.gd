@@ -51,6 +51,14 @@ func _initialize() -> void:
 	var h := r.add({"kind": "haze", "size": [10, 5, 8], "density": 2.0})
 	check(r.get_item(h).density == 1.0, "haze density clamped")
 	check(r.next_free_address(1, 600) == 0, "too big for a universe")
+	# A full universe: new fixtures and copies go on in the next one.
+	var rf := Rig.new()
+	var big := rf.add_fixture("/x/a.gdtf", "A", "m", 500, Vector3.ZERO)
+	var nxt := rf.add_fixture("/x/a.gdtf", "A", "m", 20, Vector3.ZERO)
+	check(rf.get_item(nxt).universe == 2 and rf.get_item(nxt).address == 1, "add rolls over to universe 2")
+	var cp: Array = rf.duplicate_items([big])
+	check(rf.get_item(cp[0]).universe == 3 and rf.get_item(cp[0]).address == 1, "copy rolls over to the next universe with room (%d.%d)" % [rf.get_item(cp[0]).universe, rf.get_item(cp[0]).address])
+	check(rf.conflicts().is_empty(), "no overlaps after roll-over")
 	# Save / load round trip (GDTF files that don't exist are just not packed).
 	var f := OS.get_cache_dir().path_join("pultvis_test.pultvis")
 	check(r.save(f) == OK, "save")

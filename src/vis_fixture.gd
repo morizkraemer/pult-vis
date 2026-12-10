@@ -28,6 +28,11 @@ const EMITTERS := {
 	"RM": Color(1, 0, 0.55), "L": Color(0.75, 1, 0), "Lime": Color(0.75, 1, 0),
 }
 
+## Render layer of beam cones and halos (editor Solid/ortho views hide it).
+const BEAM_LAYER := 2
+## Physics layer beams stop at (scenery). Editor pick boxes use other layers.
+const SCENERY_MASK := 1
+
 var fixture_type: GdtfType
 var mode_name := ""
 ## Floor height used for the beam length when nothing is hit.
@@ -283,9 +288,11 @@ func _add_beam(n: Node3D, g: Dictionary) -> void:
 		field = angle * 1.15  # many GDTFs repeat the beam angle; real beams have a soft edge
 	var cone: MeshInstance3D = BeamFX.make_beam(angle, field, radius)
 	cone.visible = false
+	cone.layers = BEAM_LAYER
 	n.add_child(cone)
 	var halo: MeshInstance3D = BeamFX.make_halo(radius)
 	halo.visible = false
+	halo.layers = BEAM_LAYER
 	n.add_child(halo)
 	# Emissive lens disc facing -Z (out of the fixture).
 	var disc := CylinderMesh.new()
@@ -650,6 +657,7 @@ func _throw(n: Node3D, half_angle_deg: float = 0.0, b: Dictionary = {}) -> float
 				d = minf(d, (from.y - floor_y) / -dir.y)
 			if space != null:
 				var q := PhysicsRayQueryParameters3D.create(from + dir * 0.05, from + dir * d)
+				q.collision_mask = SCENERY_MASK  # not the editor's pick boxes
 				var hit := space.intersect_ray(q)
 				if not hit.is_empty():
 					d = from.distance_to(hit.position)

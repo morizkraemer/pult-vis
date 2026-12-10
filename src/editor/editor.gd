@@ -112,9 +112,13 @@ func _ready() -> void:
 	add_child(_file_dlg)
 	_open_default()
 	get_tree().auto_accept_quit = false
-	set_layout(layout)
+	var lay := int(_settings.get("layout", layout))
+	set_layout(lay if lay in [1, 2, 4] else layout)
 	set_tool(tool)
-	set_quality(scene.stage.quality)
+	var q := String(_settings.get("quality", scene.stage.quality))
+	set_quality(q if q in ["low", "medium", "high"] else scene.stage.quality)
+	if _settings.has("haze"):
+		_haze.value = clampf(float(_settings.haze), 0.0, 1.0)
 
 
 func _make_solid_env() -> void:
@@ -166,7 +170,10 @@ func _build_top_bar() -> PanelContainer:
 	_haze.value = scene.stage.haze
 	_haze.custom_minimum_size = Vector2(100, 30)
 	_haze.focus_mode = Control.FOCUS_NONE
-	_haze.value_changed.connect(func(v): scene.stage.set_haze(v))
+	_haze.value_changed.connect(func(v):
+		scene.stage.set_haze(v)
+		_settings.haze = v)
+	_haze.drag_ended.connect(func(_c): _save_settings())
 	h.add_child(_haze)
 	_quality = OptionButton.new()
 	for q in ["Low", "Medium", "High"]:
@@ -602,6 +609,9 @@ func set_tool(t: String) -> void:
 func set_layout(n: int) -> void:
 	layout = n
 	_maxed = null
+	if _settings.get("layout", 0) != n and is_node_ready():
+		_settings.layout = n
+		_save_settings()
 	for k in _layout_btns:
 		_layout_btns[k].button_pressed = k == n
 	_views.columns = 1 if n == 1 else 2
@@ -623,6 +633,9 @@ func _toggle_max(p: ViewPane) -> void:
 
 func set_quality(q: String) -> void:
 	scene.stage.set_quality(q)
+	if _settings.get("quality", "") != q and is_node_ready():
+		_settings.quality = q
+		_save_settings()
 	_quality.selected = ["low", "medium", "high"].find(q)
 	for p in panes:
 		p.refresh()

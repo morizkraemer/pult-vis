@@ -154,10 +154,15 @@ func update(uid: int, fields: Dictionary) -> void:
 	var it := get_item(uid)
 	if it.is_empty():
 		return
-	begin()
+	var after := it.duplicate(true)
 	for k in fields:
-		it[k] = fields[k]
-	_normalize(it)
+		after[k] = fields[k]
+	_normalize(after)
+	if after == it:
+		return  # nothing changes: no undo step (a field re-applied on focus loss)
+	begin()
+	for k in after:
+		it[k] = after[k]
 	end()
 	if _batch > 0:
 		changed.emit()  # live edits inside a batch (gizmo drags) still redraw
@@ -292,14 +297,15 @@ func can_redo() -> bool:
 
 
 func undo() -> void:
-	if _undo.is_empty():
+	# Not while an edit is open (a gizmo drag): its batch would end on the wrong state.
+	if _undo.is_empty() or _batch > 0:
 		return
 	_redo.append(_snapshot())
 	_restore(_undo.pop_back())
 
 
 func redo() -> void:
-	if _redo.is_empty():
+	if _redo.is_empty() or _batch > 0:
 		return
 	_undo.append(_snapshot())
 	_restore(_redo.pop_back())
@@ -340,18 +346,31 @@ func save(file: String) -> Error:
 	if err != OK:
 		return err
 	var out_items: Array = []
-	var packed := {}
+	var packed := {}   # source path -> inner name
+	var inner_used := {}
 	for it in items:
 		var c: Dictionary = it.duplicate(true)
 		c.erase("uid")
 		if c.kind == "fixture" and c.gdtf != "":
-			var inner: String = "gdtf/" + String(c.gdtf).get_file()
-			if not packed.has(inner) and FileAccess.file_exists(c.gdtf):
+			var src: String = c.gdtf
+			if packed.has(src):
+				c.gdtf = packed[src]
+			elif FileAccess.file_exists(src):
+				# Two different files with the same name (bundled and Pult library)
+				# get "name (2).gdtf" so neither overwrites the other.
+				var base := src.get_file().get_basename()
+				var inner := "gdtf/%s.gdtf" % base
+				var k := 2
+				while inner_used.has(inner):
+					inner = "gdtf/%s (%d).gdtf" % [base, k]
+					k += 1
 				zp.start_file(inner)
-				zp.write_file(FileAccess.get_file_as_bytes(c.gdtf))
+				zp.write_file(FileAccess.get_file_as_bytes(src))
 				zp.close_file()
-				packed[inner] = true
-			c.gdtf = inner
+				packed[src] = inner
+				inner_used[inner] = true
+				c.gdtf = inner
+			# else: missing file, keep its path so it can be found again later.
 		out_items.append(c)
 	zp.start_file("rig.json")
 	zp.write_file(JSON.stringify({"format": FORMAT, "app": "Pult Vis", "items": out_items}, "\t").to_utf8_buffer())

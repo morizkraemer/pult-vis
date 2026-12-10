@@ -11,7 +11,13 @@ values come in over Art-Net or sACN from any console. Work in progress.
 - `src/stage.gd`: environment (ACES, bloom, SSR), haze amount, quality presets (low 6 / medium 12 / high 20 beam samples). `venue = false` gives just the environment. Godot's froxel fog is off by default (`froxel_haze`): it banded and the beam shader carries the look.
 - `src/orbit_camera.gd`: orbit/pan/zoom with mouse, trackpad and touch.
 
-## Try it
+## Run it (try-it build, before the editor)
+1. Install Godot 4.7 (https://godotengine.org/download), open this folder as a project and press Play (or `godot --path .`).
+2. Fixtures and objects come from `patch.json` (edit it and press R). GDTFs are found in `fixtures/`, a `fixtures/` folder next to patch.json and the `search` folders (Pult's library by default).
+3. Send Art-Net (UDP 6454, universe 1 = Art-Net 0) or sACN to this computer. From Pult on the same Mac: Art-Net to 127.0.0.1.
+Keys: 1/2/3 quality, +/- haze, F/T/S views, R reload patch, H hide HUD. Mouse: drag orbit, right-drag pan, wheel zoom.
+
+## Test tools
 ```
 godot --headless --import            # once, builds the class cache
 python3 tools/send_test.py --py tools/scenes/demo.py &

@@ -1,0 +1,16 @@
+{
+  "_help": "Edit and restart. gdtf = part of a .gdtf file name, searched in fixtures/, the folders in 'search' and next to this file. universe 1 = Art-Net 0.",
+  "search": ["~/Documents/CODE/pult/library/types", "~/Documents/CODE/pult/fixtures"],
+  "fixtures": [
+    {"name": "MH1",      "gdtf": "Rush_MH_1",   "mode": "Standard 17ch", "universe": 1, "address": 1,  "pos": [-3.0, 6.0, 1.0], "rot": [0, 0, 0]},
+    {"name": "MH368ZW",  "gdtf": "MH368ZW",     "mode": "14 Channel",    "universe": 1, "address": 18, "pos": [-1.0, 6.0, 1.0], "rot": [0, 0, 0]},
+    {"name": "Remus",    "gdtf": "remus",       "mode": "10CH",          "universe": 1, "address": 32, "pos": [1.0, 6.0, 1.0],  "rot": [0, 0, 0]},
+    {"name": "Mini PAR", "gdtf": "Mini_Quad",   "mode": "7 CH",          "universe": 1, "address": 42, "pos": [3.0, 6.0, 1.0],  "rot": [0, 0, 0]}
+  ],
+  "objects": [
+    {"type": "plane", "size": [40, 40], "pos": [0, 0, 0]},
+    {"type": "box", "size": [4, 1, 2], "pos": [0, 0.5, -1.5]},
+    {"type": "box", "size": [20, 9, 0.2], "pos": [0, 4.5, -4.0]},
+    {"type": "haze", "size": [14, 7.5, 9], "pos": [0, 3.75, -0.5], "density": 0.5, "variation": 0.7}
+  ]
+}

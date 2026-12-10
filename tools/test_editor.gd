@@ -33,7 +33,7 @@ func _go() -> void:
 		_t_startup, _t_undo_every_edit, _t_update_noop, _t_pick_all_views, _t_gizmo_views,
 		_t_mode_change, _t_dmx_16bit_pan, _t_strobe_and_wheel, _t_save_load_gdtf,
 		_t_array_dialog_safety, _t_live_keys, _t_sheet_edit, _t_ui_scale, _t_gdtf_files,
-		_t_scale_rotated_box, _t_alt_drag_one_step, _t_geometry_refs,
+		_t_scale_rotated_box, _t_alt_drag_one_step, _t_geometry_refs, _t_title_and_quit,
 	]
 	_run()
 
@@ -497,3 +497,13 @@ func _t_geometry_refs() -> void:
 	var dupes := per_beam.values().filter(func(c): return c > 1).size()
 	check(dupes == 0, "geometry references don't double their models (%d spots with 2+ meshes)" % dupes)
 	fx.queue_free()
+
+
+func _t_title_and_quit() -> void:
+	ed.rig.update(ed.rig.fixtures()[0].uid, {"name": "Dirty"})
+	await process_frame
+	check(ed.get_window().title.ends_with("• – Pult Vis"), "title shows unsaved changes: " + ed.get_window().title)
+	ed._notification(Node.NOTIFICATION_WM_CLOSE_REQUEST)
+	check(ed._quit_dlg != null and ed._quit_dlg.visible, "closing with changes asks to save")
+	ed._quit_dlg.hide()
+	ed.rig.undo()

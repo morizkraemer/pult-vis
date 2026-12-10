@@ -108,8 +108,10 @@ func _ready() -> void:
 	_file_dlg.access = FileDialog.ACCESS_FILESYSTEM
 	_file_dlg.filters = PackedStringArray(["*.pultvis ; Pult Vis rig"])
 	_file_dlg.use_native_dialog = true
+	_file_dlg.canceled.connect(func(): _quit_after_save = false)
 	add_child(_file_dlg)
 	_open_default()
+	get_tree().auto_accept_quit = false
 	set_layout(layout)
 	set_tool(tool)
 	set_quality(scene.stage.quality)
@@ -893,10 +895,17 @@ func save() -> void:
 	if rig.path == "":
 		save_as()
 		return
-	if rig.save(rig.path) == OK:
+	var err := rig.save(rig.path)
+	if err == OK:
 		_settings.last = rig.path
 		_save_settings()
 		toast("Saved " + rig.path.get_file())
+		_update_title()
+		if _quit_after_save:
+			get_tree().quit()
+	else:
+		toast("Could not save %s (%s)" % [rig.path.get_file(), error_string(err)])
+	_quit_after_save = false
 
 
 func save_as() -> void:
@@ -916,6 +925,7 @@ func open_dialog() -> void:
 			_settings.last = p
 			_save_settings()
 			select([])
+			_update_title()
 		else:
 			toast("Could not open " + p.get_file()))
 	_file_dlg.popup_centered_ratio(0.6)
@@ -948,6 +958,7 @@ func _save_settings() -> void:
 # ---------------------------------------------------------------- loop
 
 func _on_rig_changed() -> void:
+	_update_title.call_deferred()
 	_list_dirty = true
 	_sel_dirty = true
 	selection = selection.filter(func(u): return not rig.get_item(u).is_empty())
@@ -1000,6 +1011,45 @@ func _place_overlays() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_RESIZED and _top:
 		_place_overlays()
+	elif what == NOTIFICATION_WM_CLOSE_REQUEST:
+		if rig.dirty and not rig.items.is_empty():
+			_ask_save_on_quit()
+		else:
+			get_tree().quit()
+
+
+var _quit_after_save := false
+var _quit_dlg: ConfirmationDialog
+
+## Closing with unsaved changes asks first (they were lost silently).
+func _ask_save_on_quit() -> void:
+	if _quit_dlg == null:
+		_quit_dlg = ConfirmationDialog.new()
+		_quit_dlg.title = "Unsaved changes"
+		_quit_dlg.ok_button_text = "Save"
+		_quit_dlg.cancel_button_text = "Cancel"
+		_quit_dlg.add_button("Don't save", true, "discard")
+		_quit_dlg.confirmed.connect(func():
+			_quit_after_save = true
+			save())
+		_quit_dlg.custom_action.connect(func(a):
+			if a == "discard":
+				get_tree().quit())
+		add_child(_quit_dlg)
+	_quit_dlg.dialog_text = "Save the changes to %s before closing?" % (rig.path.get_file() if rig.path != "" else "this rig")
+	_quit_dlg.popup_centered()
+
+
+var _title_key := ""
+
+## Window title: file name and a dot while there are unsaved changes.
+func _update_title() -> void:
+	var name := rig.path.get_file() if rig.path != "" else "Untitled"
+	var key := "%s|%s" % [name, rig.dirty]
+	if key == _title_key or not is_inside_tree():
+		return
+	_title_key = key
+	get_window().title = "%s%s – Pult Vis" % [name, " •" if rig.dirty else ""]
 
 
 func _unhandled_key_input(event: InputEvent) -> void:

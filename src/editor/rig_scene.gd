@@ -116,6 +116,7 @@ func _build_fixture(it: Dictionary) -> Node3D:
 		m.albedo_color = Color(0.6, 0.1, 0.1)
 		mi.material_override = m
 		fx.add_child(mi)
+		fx._meshes.append(mi)   # so it shows the selection highlight and bounds
 		_pick_box(fx, AABB(Vector3(-0.15, -0.15, -0.15), Vector3(0.3, 0.3, 0.3)))
 		return fx
 	fx.setup(t, it.mode)

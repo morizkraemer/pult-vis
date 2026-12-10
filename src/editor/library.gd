@@ -205,7 +205,7 @@ func _pending(data: Dictionary) -> Dictionary:
 	var mode := ""
 	if data.path == _chosen and _mode_btn.selected >= 0:
 		mode = _mode_btn.get_item_metadata(_mode_btn.selected)
-	elif t:
+	elif t and t.modes.size() > 0:
 		mode = t.mode_names()[0]
 	var n := int(_qty.value) if data.path == _chosen else 1
 	return {"kind": "fixture", "gdtf": data.path, "type": t.name if t else data.name, "mode": mode,

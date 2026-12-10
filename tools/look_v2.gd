@@ -97,7 +97,29 @@ func _build(q: String) -> void:
 	wm.size = Vector3(20, 9, 0.2)
 	var ws := BoxShape3D.new()
 	ws.size = wm.size
-	_solid(wm, Vector3(0, 4.5, -4.0), _mat(Color(0.1, 0.1, 0.105), 0.9, 0.2), ws)
+	if OS.get_environment("VIS_NOWALL") == "":
+		_solid(wm, Vector3(0, 4.5, -4.0), _mat(Color(0.1, 0.1, 0.105), 0.9, 0.2), ws)
+
+	# Haze box over the stage (VIS_HAZEBOX=0 for global haze). Its left edge
+	# sits at x = -5 so the far-left beam leaves the haze.
+	if OS.get_environment("VIS_HAZEBOX") != "0" and ResourceLoader.exists("res://src/haze_box.gd"):
+		var hb: Node3D = load("res://src/haze_box.gd").new()
+		hb.size = Vector3(11, 7.5, 9)
+		hb.position = Vector3(0.5, 3.75, -0.5)
+		hb.density = float(OS.get_environment("VIS_DENSITY")) if OS.get_environment("VIS_DENSITY") != "" else 0.5
+		hb.variation = 0.7
+		hb.edge = 1.2
+		root.add_child(hb)
+		stage.set_haze(0.5)
+
+	if _view == "cut":
+		# A 0.6 m plate in the middle of the Remus white beam: the beam below
+		# it must show the plate's shadow in the haze.
+		var pm2 := BoxMesh.new()
+		pm2.size = Vector3(0.6, 0.05, 0.6)
+		var ps2 := BoxShape3D.new()
+		ps2.size = pm2.size
+		_solid(pm2, Vector3(-0.75, 4.0, 1.0), _mat(Color(0.2, 0.2, 0.2), 0.5), ps2)
 
 	var cam := Camera3D.new()
 	cam.fov = 50
@@ -109,6 +131,9 @@ func _build(q: String) -> void:
 		"gobo":
 			cam.position = Vector3(3.2, 2.2, 5.0)
 			cam.look_at(Vector3(2.0, 1.6, -0.5))
+		"cut":
+			cam.position = Vector3(-0.9, 2.6, 7.5)
+			cam.look_at(Vector3(-0.9, 3.0, 0.5))
 		"side":
 			cam.position = Vector3(13, 3.0, 4)
 			cam.look_at(Vector3(0, 2.8, -0.5))
@@ -134,6 +159,20 @@ func _build(q: String) -> void:
 			fx.setup(t, p[1])
 			fx.position = Vector3(p[3], 6.0, p[4])
 			_fixtures.append([fx, 1, p[2]])
+	if OS.get_environment("VIS_CORE") != "":
+		BeamFX.set_core_gain(float(OS.get_environment("VIS_CORE")))
+	if OS.get_environment("VIS_FOGE") != "":
+		for f in _fixtures:
+			for l in f[0].find_children("*", "SpotLight3D", true, false):
+				l.light_volumetric_fog_energy = float(OS.get_environment("VIS_FOGE"))
+	if OS.get_environment("VIS_FOGLEN") != "":
+		stage.environment.volumetric_fog_length = float(OS.get_environment("VIS_FOGLEN"))
+	if OS.get_environment("VIS_SPREAD") != "":
+		stage.environment.volumetric_fog_detail_spread = float(OS.get_environment("VIS_SPREAD"))
+	if OS.get_environment("VIS_SHADOWS") == "0":
+		for f in _fixtures:
+			for l in f[0].find_children("*", "SpotLight3D", true, false):
+				l.set_meta("no_shadow", true)
 	process_frame.connect(_on_frame)
 
 
@@ -141,8 +180,24 @@ func _on_frame() -> void:
 	_frames += 1
 	for f in _fixtures:
 		f[0].apply_dmx(_dmx, f[1], f[2], 1.0)
+		for l in f[0].find_children("*", "SpotLight3D", true, false):
+			if l.has_meta("no_shadow"):
+				l.shadow_enabled = false
 	if _frames == _shot_at - 10:
 		_t0 = Time.get_ticks_usec()
+	if _frames == _shot_at and OS.get_environment("VIS_DUMP") != "":
+		for f in _fixtures:
+			if f[0].name == OS.get_environment("VIS_DUMP"):
+				for b in f[0]._beams:
+					print("beam node ", b.node.global_position, " axis ", -b.node.global_basis.z, " row ", b.get("occ_row"), " throw ", b.get("throw"))
+					print("cone xform ", b.cone.global_transform)
+					var r: int = b.get("occ_row", -1)
+					if r >= 0:
+						for iy in BeamFX.OCC_N:
+							var line := ""
+							for ix in BeamFX.OCC_N:
+								line += "%5.1f" % BeamFX._occ_img.get_pixel(iy * BeamFX.OCC_N + ix, r).r
+							print(line)
 	if _frames == _shot_at:
 		var img := root.get_viewport().get_texture().get_image()
 		DirAccess.make_dir_recursive_absolute(_out.get_base_dir())

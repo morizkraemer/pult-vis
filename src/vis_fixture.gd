@@ -9,9 +9,9 @@ extends Node3D
 
 const StageScript := preload("res://src/stage.gd")
 
-const BEAM_ENERGY_PER_LM := 60.0 / 7000.0
+const BEAM_ENERGY_PER_LM := 100.0 / 7000.0
 ## Godot's froxel fog only adds a soft glow around the crisp shader beam.
-const BEAM_FOG_ENERGY := 0.35
+const BEAM_FOG_ENERGY := 3.0
 const BEAM_RANGE := 30.0
 const BEAM_ATTENUATION := 1.0
 const BEAM_ANGLE_ATTENUATION := 0.6
@@ -52,6 +52,18 @@ var _values := {}
 var _gobo_cache := {}
 
 
+func _exit_tree() -> void:
+	_free_occlusion()
+
+
+func _free_occlusion() -> void:
+	for b in _beams:
+		if b.has("occ_row"):
+			BeamFX.free_occlusion_row(b.occ_row)
+			b.erase("occ_row")
+			b.erase("occ_key")
+
+
 func setup(t: GdtfType, mode: String) -> void:
 	fixture_type = t
 	_mode = t.get_mode(mode)
@@ -59,6 +71,7 @@ func setup(t: GdtfType, mode: String) -> void:
 	if _root:
 		_root.queue_free()
 	_nodes.clear()
+	_free_occlusion()
 	_beams.clear()
 	_axes.clear()
 	_meshes.clear()
@@ -586,7 +599,7 @@ func _set_beam(b: Dictionary, col_lin: Color, intensity: float, angle: float, go
 	light.spot_angle = clampf(angle * 0.5, 0.5, 89.0)
 	light.light_projector = gobo
 	light.shadow_enabled = StageScript.light_shadows()
-	var throw := _throw(b.node, angle * float(b.field_ratio) * 0.5)
+	var throw := _throw(b.node, angle * float(b.field_ratio) * 0.5, b)
 	BeamFX.shape(cone, angle, angle * float(b.field_ratio), throw)
 	if gobo != b.gobo:
 		cone.material_override = BeamFX.material_for(gobo, cone.material_override as ShaderMaterial)
@@ -611,22 +624,46 @@ const _THROW_DIRS: Array[Vector2] = [Vector2(0, 0),
 	Vector2(0.7071, 0.7071), Vector2(-0.7071, 0.7071), Vector2(0.7071, -0.7071), Vector2(-0.7071, -0.7071),
 	Vector2(0.5, 0), Vector2(-0.5, 0), Vector2(0, 0.5), Vector2(0, -0.5)]
 
-func _throw(n: Node3D, half_angle_deg: float = 0.0) -> float:
+func _throw(n: Node3D, half_angle_deg: float = 0.0, b: Dictionary = {}) -> float:
+	# Ray casts over an OCC_N x OCC_N grid of the field cone: the longest hit sets
+	# the beam length, and every hit goes to the beam shader's occlusion map so
+	# objects cut the beam (Capture's "beam shadows"). Only redone when the beam
+	# moved or zoomed.
+	var key := [n.global_transform, half_angle_deg]
+	if not b.is_empty() and b.get("occ_key") == key:
+		return b.throw
 	var from := n.global_position
-	var b := n.global_basis.orthonormalized()
-	var axis := -b.z
+	var basis := n.global_basis.orthonormalized()
+	var axis := -basis.z
 	var space := get_world_3d().direct_space_state if is_inside_tree() else null
 	var tn := tan(deg_to_rad(clampf(half_angle_deg, 0.0, 70.0)))
 	var reach := 0.0
-	for off in _THROW_DIRS:
-		var dir := (axis + (b.x * off.x + b.y * off.y) * tn).normalized()
-		var d := MAX_THROW
-		if dir.y < -0.001:
-			d = minf(d, (from.y - floor_y) / -dir.y)
-		if space != null:
-			var q := PhysicsRayQueryParameters3D.create(from + dir * 0.05, from + dir * d)
-			var hit := space.intersect_ray(q)
-			if not hit.is_empty():
-				d = from.distance_to(hit.position)
-		reach = maxf(reach, d * dir.dot(axis))
-	return minf(reach * 1.3 + 1.0, MAX_THROW * 1.5)
+	var N: int = BeamFX.OCC_N
+	var depths := PackedFloat32Array()
+	depths.resize(N * N)
+	for iy in N:
+		for ix in N:
+			var off := Vector2(float(ix) / (N - 1) * 2.0 - 1.0, float(iy) / (N - 1) * 2.0 - 1.0)
+			var dir := (axis + (basis.x * off.x + basis.y * off.y) * tn).normalized()
+			var d := MAX_THROW
+			if dir.y < -0.001:
+				d = minf(d, (from.y - floor_y) / -dir.y)
+			if space != null:
+				var q := PhysicsRayQueryParameters3D.create(from + dir * 0.05, from + dir * d)
+				var hit := space.intersect_ray(q)
+				if not hit.is_empty():
+					d = from.distance_to(hit.position)
+			var axial := d * dir.dot(axis)
+			depths[iy * N + ix] = axial
+			# Corners too: the grid misses the far rim of a tilted beam, and the
+			# occlusion map ends the beam exactly anyway.
+			reach = maxf(reach, axial)
+	var throw := minf(reach * 1.05 + 0.3, MAX_THROW * 1.5)
+	if not b.is_empty():
+		if not b.has("occ_row"):
+			b.occ_row = BeamFX.alloc_occlusion_row()
+			b.cone.set_instance_shader_parameter("beam_row", float(b.occ_row))
+		BeamFX.write_occlusion(b.occ_row, depths)
+		b.occ_key = key
+		b.throw = throw
+	return throw

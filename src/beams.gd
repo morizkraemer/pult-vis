@@ -22,16 +22,31 @@ shader_type spatial;
 render_mode blend_add, depth_draw_never, depth_test_disabled, cull_front, unshaded, shadows_disabled, fog_disabled;
 
 uniform float haze = 0.5;            // 0..1, Stage.set_haze()
-uniform float intensity = 4.0;       // global beam brightness
+uniform float intensity = 6.0;       // global beam brightness
 uniform int steps = 12;              // ray-march samples (quality)
 uniform float phase_g = 0.6;         // forward scattering of haze
-uniform float falloff_power = 1.2;   // 2 = physical inverse square; lower reads better on screen
+uniform float falloff_power = 1.5;   // 2 = physical inverse square; lower reads better on screen
 uniform float noise_amount = 0.65;
 uniform float noise_scale = 0.22;    // 1/m
 uniform sampler3D noise_tex : filter_linear, repeat_enable;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 uniform sampler2D gobo_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform bool has_gobo = false;
+// Haze boxes (HazeBox): world -> box local, (half size, density), (variation, edge).
+uniform int hb_count = 0;
+uniform mat4 hb_inv[4];
+uniform vec4 hb_par[4];
+uniform vec4 hb_var[4];
+uniform float core_gain = 1.0;       // < 1 when the froxel fog carries the spread
+// Spread: haze scatters light out of the beam (multiple scattering). A soft
+// skirt around the beam out to halo_extent x the field radius.
+uniform float halo_amount = 0.22;
+uniform float halo_extent = 2.2;
+uniform float halo_falloff = 2.6;
+// Occlusion map (CPU ray casts, see BeamFX.write_occlusion): per beam one row of
+// OCC_N x OCC_N axial hit distances (m) over the field cone.
+uniform sampler2D occ_tex : filter_nearest;
+instance uniform float beam_row = -1.0;
 uniform float gobo_rotation = 0.0;
 
 instance uniform vec4 beam_color : source_color = vec4(1.0);
@@ -45,9 +60,49 @@ instance uniform float beam_field = 1.25;       // field radius / beam radius (>
 // The mesh is a unit cone (z 0..-1, rim radius 1, lens cap radius 0); shape it here.
 void vertex() {
 	float z = -VERTEX.z;
-	float r = (beam_lens_radius + beam_tan * beam_length * z) * beam_field * 1.08;
+	float r = (beam_lens_radius * 3.0 + beam_tan * beam_length * z) * beam_field * halo_extent * 1.05;
 	vec2 dir = VERTEX.xy;   // unit direction on the rims, 0 at cap centres
 	VERTEX = vec3(dir * r, -z * beam_length);
+}
+
+// Haze density at a world point: sum of the haze boxes (soft edges), or the
+// global haze everywhere when the scene has no haze box. Also returns the
+// variation to use for the noise in .y.
+vec2 haze_at(vec3 wp) {
+	if (hb_count == 0) return vec2(1.0, noise_amount);
+	float dens = 0.0;
+	float vari = 0.0;
+	for (int b = 0; b < 4; b++) {
+		if (b >= hb_count) break;
+		vec3 lp = (hb_inv[b] * vec4(wp, 1.0)).xyz;
+		vec3 d = hb_par[b].xyz - abs(lp);
+		vec3 f = smoothstep(vec3(0.0), vec3(hb_var[b].y), d);
+		float k = f.x * f.y * f.z * hb_par[b].w * 2.0;   // density 0.5 = 1.0
+		dens += k;
+		vari = max(vari, hb_var[b].x * step(0.001, k));
+	}
+	return vec2(dens, vari);
+}
+
+const int OCC_N = 12;
+
+float occ_fetch(int row, int ix, int iy) {
+	ix = clamp(ix, 0, OCC_N - 1);
+	iy = clamp(iy, 0, OCC_N - 1);
+	return texelFetch(occ_tex, ivec2(iy * OCC_N + ix, row), 0).r;
+}
+
+// Axial distance from the lens to the first object, bilinear over the grid.
+float occ_depth(vec2 q) {
+	int row = int(beam_row + 0.5);
+	vec2 g = clamp(q * 0.5 + 0.5, 0.0, 1.0) * float(OCC_N - 1);
+	ivec2 i0 = ivec2(floor(g));
+	vec2 f = g - vec2(i0);
+	float a = occ_fetch(row, i0.x, i0.y);
+	float b = occ_fetch(row, i0.x + 1, i0.y);
+	float c = occ_fetch(row, i0.x, i0.y + 1);
+	float d = occ_fetch(row, i0.x + 1, i0.y + 1);
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
 float hg(float c, float g) {
@@ -101,8 +156,12 @@ vec2 cone_hit(vec3 o, vec3 d, float k, float s0, float L) {
 		if (A > 0.0) {
 			c0 = lo; c1 = hi;
 		} else {
-			// Inside on (-inf, lo] and [hi, inf): pick the part on the w > 0 sheet.
-			if (ow + dw * hi > 0.0) { c0 = hi; } else { c1 = lo; }
+			// Inside the double cone on (-inf, lo] and [hi, inf), one part per
+			// nappe. The slab (w in [s0, s0 + L]) only admits the w > 0 nappe, so
+			// take whichever part survives it.
+			vec2 i1 = vec2(ta, min(lo, tb));
+			vec2 i2 = vec2(max(hi, ta), tb);
+			return (i1.y - i1.x) >= (i2.y - i2.x) ? i1 : i2;
 		}
 	}
 	return vec2(max(c0, ta), min(c1, tb));
@@ -124,7 +183,7 @@ void fragment() {
 	vec3 d = rd_w * R;
 	float tn = max(beam_tan, 1e-3);
 	float s0 = max(beam_lens_radius, 0.005) / tn;      // virtual apex behind the lens
-	float k = tn * beam_field;
+	float k = tn * beam_field * halo_extent;
 	vec2 seg = cone_hit(o, d, k, s0, beam_length);
 	float t0 = max(seg.x, 0.0);
 	float t1 = min(seg.y, t_scene);
@@ -143,17 +202,26 @@ void fragment() {
 		float rad = tn * w;                         // beam-angle (50 %) radius here
 		vec2 xy = p.xy / rad;
 		float rn = length(xy);
-		float prof = 1.0 - smoothstep(inner, beam_field, rn);
-		if (prof <= 0.0) continue;
+		float core = 1.0 - smoothstep(inner, beam_field, rn);
+		float halo = halo_amount * exp(-max(rn - inner, 0.0) * halo_falloff) * (1.0 - smoothstep(beam_field * halo_extent * 0.8, beam_field * halo_extent, rn));
+		float prof = core + halo * (1.0 - core);
+		if (prof <= 0.0005) continue;
+		if (beam_row >= 0.0) {
+			float od = occ_depth(xy / beam_field);
+			prof *= 1.0 - smoothstep(od - 0.05, od + 0.12, w - s0);
+			if (prof <= 0.0) continue;
+		}
 		// Irradiance relative to the lens, falls off with distance from the virtual apex.
 		float e = pow(s0 / w, falloff_power);
 		vec3 L = normalize(vec3(p.xy, -w));         // light direction at p
 		float c = dot(L, -d);
 		float ph = 0.75 * hg(c, phase_g) + 0.25 * hg(c, -0.15);
 		vec3 wp = cam_w + rd_w * t;
+		vec2 hb = haze_at(wp);
+		if (hb.x <= 0.0005) continue;
 		float nz = texture(noise_tex, wp * noise_scale + vec3(TIME * 0.02, TIME * 0.008, -TIME * 0.013)).r;
 		float n2 = texture(noise_tex, wp * noise_scale * 2.7 - vec3(TIME * 0.03, 0.0, TIME * 0.02)).r;
-		float hz = mix(1.0, clamp(0.25 + 1.6 * nz * (0.6 + 0.8 * n2), 0.0, 2.5), noise_amount);
+		float hz = hb.x * mix(1.0, clamp(0.25 + 1.6 * nz * (0.6 + 0.8 * n2), 0.0, 2.5), hb.y);
 		vec3 g = vec3(1.0);
 		if (has_gobo) {
 			vec2 q = xy / beam_field;
@@ -164,7 +232,11 @@ void fragment() {
 	}
 	// Normalise so a beam's brightness doesn't depend on its lens size (s0 ~ r_lens / tan).
 	float norm = dt * (beam_lens_radius / s0) * 40.0;
-	ALBEDO = beam_color.rgb * acc * norm * beam_intensity * intensity * haze * 2.0;
+	vec3 col = beam_color.rgb * acc * norm * beam_intensity * intensity * haze * 2.0 * core_gain;
+	// Never let a bad sample (NaN/inf) through: additive blending would black
+	// out every beam behind this pixel.
+	if (any(isnan(col)) || any(isinf(col))) col = vec3(0.0);
+	ALBEDO = max(col, vec3(0.0));
 }
 """
 
@@ -227,6 +299,15 @@ static var _noise: NoiseTexture3D
 static var _materials: Array[ShaderMaterial] = []
 static var _haze := 0.5
 static var _steps := 12
+static var _core_gain := 1.0
+const OCC_N := 12
+const OCC_ROWS := 512
+static var _occ_img: Image
+static var _occ_tex: ImageTexture
+static var _occ_free: Array[int] = []
+static var _occ_next := 0
+static var _occ_dirty := false
+static var _hb := {"count": 0, "inv": [], "par": [], "var": []}
 
 
 static func _noise_tex() -> NoiseTexture3D:
@@ -258,6 +339,9 @@ static func _new_material() -> ShaderMaterial:
 	m.set_shader_parameter("noise_tex", _noise_tex())
 	m.set_shader_parameter("haze", _haze)
 	m.set_shader_parameter("steps", _steps)
+	m.set_shader_parameter("core_gain", _core_gain)
+	_apply_hb(m)
+	m.set_shader_parameter("occ_tex", _occ_texture())
 	_materials.append(m)
 	return m
 
@@ -307,11 +391,11 @@ static func _mesh() -> ArrayMesh:
 		for i in sides:
 			var c0 := Vector2(cos(TAU * i / sides), sin(TAU * i / sides))
 			var c1 := Vector2(cos(TAU * (i + 1) / sides), sin(TAU * (i + 1) / sides))
-			# Caps (winding doesn't matter much: the shader works from back faces and
-			# is closed either way; keep both caps facing out).
-			for v in [Vector3(0, 0, 0), Vector3(c0.x, c0.y, 0), Vector3(c1.x, c1.y, 0)]:
+			# Caps, wound to face out like the wall: the shader draws back faces only,
+			# so a cap facing in leaves a hole wherever it is the far side.
+			for v in [Vector3(0, 0, 0), Vector3(c1.x, c1.y, 0), Vector3(c0.x, c0.y, 0)]:
 				st.add_vertex(v)
-			for v in [Vector3(0, 0, -1), Vector3(c1.x, c1.y, -1), Vector3(c0.x, c0.y, -1)]:
+			for v in [Vector3(0, 0, -1), Vector3(c0.x, c0.y, -1), Vector3(c1.x, c1.y, -1)]:
 				st.add_vertex(v)
 		st.generate_normals()
 		_cone_mesh = st.commit()
@@ -340,7 +424,7 @@ static func shape(mi: MeshInstance3D, beam_angle_deg: float, field_angle_deg: fl
 	mi.set_instance_shader_parameter("beam_tan", tb)
 	mi.set_instance_shader_parameter("beam_field", field)
 	mi.set_instance_shader_parameter("beam_length", length)
-	var r := (lens + tb * length) * field * 1.1
+	var r := (lens * 3.0 + tb * length) * field * 2.4
 	mi.custom_aabb = AABB(Vector3(-r, -r, -length - 0.1), Vector3(2.0 * r, 2.0 * r, length + 0.2))
 
 
@@ -369,3 +453,92 @@ static func set_steps(n: int) -> void:
 	_steps = n
 	for m in _materials:
 		m.set_shader_parameter("steps", n)
+
+
+## Beam core brightness (lower when the volumetric fog draws the spread).
+static func set_core_gain(g: float) -> void:
+	_core_gain = g
+	for m in _materials:
+		m.set_shader_parameter("core_gain", g)
+
+
+## Haze boxes for the beam shader (first 4 are used).
+static func set_haze_boxes(list: Array) -> void:
+	var inv: Array[Projection] = []
+	var par: PackedVector4Array = []
+	var vr: PackedVector4Array = []
+	for b in list:
+		if inv.size() >= 4:
+			break
+		if not is_instance_valid(b) or not b.is_inside_tree():
+			continue
+		var xf: Transform3D = b.global_transform
+		inv.append(Projection(xf.affine_inverse()))
+		var hs: Vector3 = b.size * 0.5
+		par.append(Vector4(hs.x, hs.y, hs.z, b.density))
+		vr.append(Vector4(b.variation, b.edge, 0, 0))
+	while inv.size() < 4:
+		inv.append(Projection.IDENTITY)
+		par.append(Vector4.ZERO)
+		vr.append(Vector4.ZERO)
+	var n := 0
+	for b in list:
+		if is_instance_valid(b) and b.is_inside_tree():
+			n += 1
+	n = mini(n, 4)
+	_hb = {"count": n, "inv": inv, "par": par, "var": vr}
+	for m in _materials:
+		_apply_hb(m)
+
+
+static func _apply_hb(m: ShaderMaterial) -> void:
+	m.set_shader_parameter("hb_count", _hb.count)
+	if _hb.count > 0:
+		m.set_shader_parameter("hb_inv", _hb.inv)
+		m.set_shader_parameter("hb_par", _hb.par)
+		m.set_shader_parameter("hb_var", _hb["var"])
+
+
+static func _occ_texture() -> ImageTexture:
+	if _occ_tex == null:
+		_occ_img = Image.create_empty(OCC_N * OCC_N, OCC_ROWS, false, Image.FORMAT_RF)
+		_occ_img.fill(Color(1000, 0, 0))
+		_occ_tex = ImageTexture.create_from_image(_occ_img)
+		RenderingServer.frame_pre_draw.connect(_occ_flush)
+	return _occ_tex
+
+
+static func _occ_flush() -> void:
+	if _occ_dirty:
+		_occ_dirty = false
+		_occ_tex.update(_occ_img)
+
+
+## A row in the occlusion map for one beam (-1 when full).
+static func alloc_occlusion_row() -> int:
+	_occ_texture()
+	if not _occ_free.is_empty():
+		return _occ_free.pop_back()
+	if _occ_next >= OCC_ROWS:
+		return -1
+	_occ_next += 1
+	return _occ_next - 1
+
+
+static func free_occlusion_row(row: int) -> void:
+	if row < 0:
+		return
+	for i in OCC_N * OCC_N:
+		_occ_img.set_pixel(i, row, Color(1000, 0, 0))
+	_occ_dirty = true
+	_occ_free.append(row)
+
+
+## Axial hit distances (m from the lens) for the OCC_N x OCC_N grid of
+## directions over the beam's field cone, row-major (y then x).
+static func write_occlusion(row: int, depths: PackedFloat32Array) -> void:
+	if row < 0:
+		return
+	for i in mini(depths.size(), OCC_N * OCC_N):
+		_occ_img.set_pixel(i, row, Color(depths[i], 0, 0))
+	_occ_dirty = true

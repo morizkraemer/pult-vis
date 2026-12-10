@@ -79,8 +79,12 @@ var quality: String = "medium"
 var haze: float = 0.5
 ## false: environment only (haze, bloom, quality); no venue, deck, drapes or trusses.
 var venue := true
-## Also run Godot's volumetric fog (soft glow around lit areas). Off by default.
-var froxel_haze := false
+## Run Godot's volumetric fog. Default: on for medium/high, where it is fed by
+## HazeBox volumes (lit by the spot lights with their shadows); off on low.
+## null = by quality.
+var froxel_haze = null
+## Volumetric fog settings per quality: [width, depth, length m, beam core gain].
+const FOG_QUALITY := {"low": [64, 48, 30.0, 1.0], "medium": [128, 96, 28.0, 0.8], "high": [192, 128, 28.0, 0.8]}
 
 var environment: Environment
 var world_environment: WorldEnvironment
@@ -151,7 +155,7 @@ func _build_environment() -> void:
 	env.glow_normalized = false
 	env.glow_intensity = 0.45
 	env.glow_strength = 1.0
-	env.glow_bloom = 0.0
+	env.glow_bloom = 0.015
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 	env.glow_hdr_threshold = 1.2
 	env.glow_hdr_scale = 2.0
@@ -160,8 +164,8 @@ func _build_environment() -> void:
 	env.set_glow_level(1, 1.0)
 	env.set_glow_level(2, 0.6)
 	env.set_glow_level(3, 0.3)
-	env.set_glow_level(4, 0.12)
-	env.set_glow_level(5, 0.0)
+	env.set_glow_level(4, 0.2)
+	env.set_glow_level(5, 0.25)
 	env.set_glow_level(6, 0.0)
 
 	env.ssao_radius = 1.2
@@ -184,7 +188,7 @@ func _build_environment() -> void:
 	env.volumetric_fog_detail_spread = 1.6
 	env.volumetric_fog_gi_inject = 0.0
 	env.volumetric_fog_ambient_inject = 0.0
-	env.volumetric_fog_sky_affect = 0.0
+	env.volumetric_fog_sky_affect = 1.0  # fog must cover the background too (beams against the void)
 	env.volumetric_fog_temporal_reprojection_enabled = true
 	env.volumetric_fog_temporal_reprojection_amount = 0.85
 
@@ -565,12 +569,33 @@ func set_haze(amount: float) -> void:
 	BeamFX.set_haze(haze)
 	# Godot's froxel fog bands visibly (slice lines across beams) and costs a lot;
 	# the beam shader carries the haze look. Opt in with froxel_haze.
-	if haze <= 0.001 or not froxel_haze:
+	# Godot's froxel fog ignores spot light shadows (checked in 4.7.2), so beams
+	# in it can't be cut by objects; the beam shader (occlusion map + spread)
+	# carries the look. Froxel fog is opt-in for extra ambient glow.
+	var froxel: bool = froxel_haze if froxel_haze != null else false
+	BeamFX.set_core_gain(FOG_QUALITY[_quality][3] if froxel else 1.0)
+	if haze <= 0.001 or not froxel:
 		environment.volumetric_fog_enabled = false
 		return
 	environment.volumetric_fog_enabled = true
+	# Clean air: only HazeBox volumes add density. Without any haze box the
+	# whole scene gets the global haze (old behaviour).
 	var k := haze / 0.5
-	environment.volumetric_fog_density = HAZE_DENSITY_TYPICAL * pow(k, 1.6)
+	environment.volumetric_fog_density = 0.0 if HazeBox.boxes.size() > 0 else HAZE_DENSITY_TYPICAL * pow(k, 1.6)
+
+
+func _fog_quality(q: String) -> void:
+	var f: Array = FOG_QUALITY[q]
+	RenderingServer.environment_set_volumetric_fog_volume_size(f[0], f[1])
+	RenderingServer.environment_set_volumetric_fog_filter_active(true)
+	var env := environment
+	env.volumetric_fog_length = f[2]
+	# Spread the froxel slices evenly-ish over the stage instead of piling them at the camera.
+	env.volumetric_fog_detail_spread = 1.2
+	env.volumetric_fog_temporal_reprojection_enabled = true
+	env.volumetric_fog_temporal_reprojection_amount = 0.9
+	env.volumetric_fog_anisotropy = 0.6
+	env.volumetric_fog_albedo = Color(1, 1, 1)
 
 
 ## "low" | "medium" | "high". Low is aimed at an Intel N100 iGPU.
@@ -585,9 +610,7 @@ func set_quality(q: String) -> void:
 	BeamFX.set_steps({"low": 6, "medium": 12, "high": 20}[q])
 	match q:
 		"low":
-			RenderingServer.environment_set_volumetric_fog_volume_size(64, 48)
-			RenderingServer.environment_set_volumetric_fog_filter_active(true)
-			env.volumetric_fog_length = 32.0
+			_fog_quality("low")
 			env.ssr_enabled = false
 			env.ssao_enabled = false
 			if vp:
@@ -598,9 +621,7 @@ func set_quality(q: String) -> void:
 				vp.use_taa = false
 				vp.positional_shadow_atlas_size = 1024
 		"medium":
-			RenderingServer.environment_set_volumetric_fog_volume_size(128, 96)
-			RenderingServer.environment_set_volumetric_fog_filter_active(true)
-			env.volumetric_fog_length = 40.0
+			_fog_quality("medium")
 			env.ssr_enabled = true
 			env.ssr_max_steps = 32
 			env.ssao_enabled = false
@@ -612,9 +633,7 @@ func set_quality(q: String) -> void:
 				vp.use_taa = false
 				vp.positional_shadow_atlas_size = 2048
 		"high":
-			RenderingServer.environment_set_volumetric_fog_volume_size(192, 128)
-			RenderingServer.environment_set_volumetric_fog_filter_active(true)
-			env.volumetric_fog_length = 40.0
+			_fog_quality("high")
 			env.ssr_enabled = true
 			env.ssr_max_steps = 96
 			env.ssao_enabled = true

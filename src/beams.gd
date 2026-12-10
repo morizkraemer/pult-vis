@@ -54,7 +54,10 @@ instance uniform float beam_intensity = 1.0;    // dimmer * lumen factor
 instance uniform float beam_length = 20.0;      // m, to the first hit
 instance uniform float beam_lens_radius = 0.07; // m
 instance uniform float beam_tan = 0.15;         // tan(beam angle / 2)
-instance uniform float beam_field = 1.25;       // field radius / beam radius (>= 1)
+instance uniform float beam_field = 1.25;       // cone extent / beam radius (where the profile is ~2 %)
+// Beam profile exponent: I(r) = 0.5 ^ (r / r_beam) ^ beam_exp, so 50 % at the
+// GDTF beam angle and 10 % at the field angle (a soft wash ~2.5, a hard spot ~7).
+instance uniform float beam_exp = 4.0;
 
 
 // The mesh is a unit cone (z 0..-1, rim radius 1, lens cap radius 0); shape it here.
@@ -192,7 +195,7 @@ void fragment() {
 	float n_steps = float(steps);
 	float dt = (t1 - t0) / n_steps;
 	float j = ign(FRAGCOORD.xy + vec2(TIME * 37.0, 0.0));
-	float inner = max(2.0 - beam_field, 0.0);
+	float field_r = pow(3.3219, 1.0 / max(beam_exp, 0.5));   // field radius / beam radius
 	float ca = cos(gobo_rotation), sa = sin(gobo_rotation);
 	vec3 acc = vec3(0.0);
 	for (int i = 0; i < steps; i++) {
@@ -202,8 +205,8 @@ void fragment() {
 		float rad = tn * w;                         // beam-angle (50 %) radius here
 		vec2 xy = p.xy / rad;
 		float rn = length(xy);
-		float core = 1.0 - smoothstep(inner, beam_field, rn);
-		float halo = halo_amount * exp(-max(rn - inner, 0.0) * halo_falloff) * (1.0 - smoothstep(beam_field * halo_extent * 0.8, beam_field * halo_extent, rn));
+		float core = exp(-0.6931 * pow(rn, beam_exp));
+		float halo = halo_amount * exp(-max(rn - 1.0, 0.0) * halo_falloff) * (1.0 - smoothstep(beam_field * halo_extent * 0.8, beam_field * halo_extent, rn));
 		float prof = core + halo * (1.0 - core);
 		if (prof <= 0.0005) continue;
 		if (beam_row >= 0.0) {
@@ -224,7 +227,7 @@ void fragment() {
 		float hz = hb.x * mix(1.0, clamp(0.25 + 1.6 * nz * (0.6 + 0.8 * n2), 0.0, 2.5), hb.y);
 		vec3 g = vec3(1.0);
 		if (has_gobo) {
-			vec2 q = xy / beam_field;
+			vec2 q = xy / field_r;
 			q = vec2(ca * q.x - sa * q.y, sa * q.x + ca * q.y);
 			g = texture(gobo_tex, q * 0.5 + 0.5).rgb;
 		}
@@ -415,14 +418,28 @@ static func make_beam(beam_angle_deg: float, field_angle_deg: float, lens_radius
 	return mi
 
 
+## Profile exponent for a field/beam tan ratio: 50 % at the beam angle, 10 %
+## at the field angle (GDTF definitions).
+static func profile_exp(ratio: float) -> float:
+	return clampf(log(log(10.0) / log(2.0)) / log(maxf(ratio, 1.02)), 1.2, 24.0)
+
+
+## Where the profile falls to ~2 %, in beam radii: how far the cone reaches.
+static func extent_ratio(n: float) -> float:
+	return clampf(pow(log(50.0) / log(2.0), 1.0 / n), 1.05, 3.5)
+
+
 ## New zoom / throw. Angles are full angles in degrees.
 static func shape(mi: MeshInstance3D, beam_angle_deg: float, field_angle_deg: float, length: float) -> void:
 	var tb := tan(deg_to_rad(clampf(beam_angle_deg, 0.5, 120.0) * 0.5))
 	var tf := tan(deg_to_rad(clampf(maxf(field_angle_deg, beam_angle_deg), 0.5, 140.0) * 0.5))
-	var field := clampf(tf / tb, 1.04, 1.9)
+	var ratio := clampf(tf / tb, 1.05, 3.0)
+	var n := profile_exp(ratio)
+	var field := extent_ratio(n)
 	var lens: float = mi.get_instance_shader_parameter("beam_lens_radius") if mi.get_instance_shader_parameter("beam_lens_radius") != null else 0.07
 	mi.set_instance_shader_parameter("beam_tan", tb)
 	mi.set_instance_shader_parameter("beam_field", field)
+	mi.set_instance_shader_parameter("beam_exp", n)
 	mi.set_instance_shader_parameter("beam_length", length)
 	var r := (lens * 3.0 + tb * length) * field * 2.4
 	mi.custom_aabb = AABB(Vector3(-r, -r, -length - 0.1), Vector3(2.0 * r, 2.0 * r, length + 0.2))

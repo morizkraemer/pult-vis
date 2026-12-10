@@ -283,9 +283,14 @@ func _add_beam(n: Node3D, g: Dictionary) -> void:
 	light.shadow_normal_bias = 1.0
 	light.visible = false
 	n.add_child(light)
-	var field: float = clampf(g.get("field_angle", angle * 1.2), angle, 140.0)
-	if field <= angle * 1.02:
-		field = angle * 1.15  # many GDTFs repeat the beam angle; real beams have a soft edge
+	# Field angle (10 % point). Many GDTFs repeat the beam angle or list a
+	# tight field for washes; real optics by type: LED pars and washes fall off
+	# softly (field ~1.6-2x beam), profiles/spots are hard (~1.15x), beams ~1.05x.
+	var btype := String(g.get("beam_type", "Wash"))
+	var min_ratio: float = {"Wash": 1.6, "PC": 1.7, "Fresnel": 1.9, "Spot": 1.12, "Beam": 1.05, "Rectangle": 1.3, "None": 1.6}.get(btype, 1.4)
+	var field: float = clampf(g.get("field_angle", angle), angle, 160.0)
+	if field < angle * min_ratio:
+		field = minf(angle * min_ratio, 160.0)
 	var cone: MeshInstance3D = BeamFX.make_beam(angle, field, radius)
 	cone.visible = false
 	cone.layers = BEAM_LAYER
@@ -603,11 +608,18 @@ func _set_beam(b: Dictionary, col_lin: Color, intensity: float, angle: float, go
 	var lm: float = sqrt(b.lumens / 7000.0)
 	light.light_color = col
 	light.light_energy = 7000.0 * BEAM_ENERGY_PER_LM * lm * intensity
-	light.spot_angle = clampf(angle * 0.5, 0.5, 89.0)
+	# Floor pool follows the same profile: the light reaches to the cone's
+	# extent and its edge is soft for washes, hard for spots.
+	var field_deg: float = angle * float(b.field_ratio)
+	var tb := tan(deg_to_rad(clampf(angle, 0.5, 120.0) * 0.5))
+	var n := BeamFX.profile_exp(tan(deg_to_rad(clampf(field_deg, 0.5, 160.0) * 0.5)) / tb)
+	var reach := rad_to_deg(atan(tb * BeamFX.extent_ratio(n)))
+	light.spot_angle = clampf(reach, 0.5, 89.0)
+	light.spot_angle_attenuation = clampf(n * 0.45, 0.6, 6.0)
 	light.light_projector = gobo
 	light.shadow_enabled = StageScript.light_shadows()
-	var throw := _throw(b.node, angle * float(b.field_ratio) * 0.5, b)
-	BeamFX.shape(cone, angle, angle * float(b.field_ratio), throw)
+	var throw := _throw(b.node, reach, b)
+	BeamFX.shape(cone, angle, field_deg, throw)
 	if gobo != b.gobo:
 		cone.material_override = BeamFX.material_for(gobo, cone.material_override as ShaderMaterial)
 		b.gobo = gobo

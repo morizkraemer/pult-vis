@@ -228,6 +228,7 @@ func _build_side() -> PanelContainer:
 	_tree.select_mode = Tree.SELECT_MULTI
 	_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_tree.multi_selected.connect(func(_i, _c, _s): _tree_selection_changed.call_deferred())
+	_tree.item_edited.connect(_on_tree_edited)
 	v.add_child(_tree)
 	var sel_panel := UI.panel(UI.PANEL, Color(0, 0, 0, 0), 0, 12)
 	var line := StyleBoxFlat.new()
@@ -289,6 +290,15 @@ func _rebuild_list() -> void:
 		for c in 3:
 			g.set_selectable(c, false)
 		g.set_expand_right(0, true)
+		# Off: planes, boxes and haze boxes can't be clicked in the views (so
+		# fixtures inside them are easy to pick); the list still selects them.
+		g.set_expand_right(0, false)
+		g.set_cell_mode(2, TreeItem.CELL_MODE_CHECK)
+		g.set_checked(2, objects_selectable)
+		g.set_text(2, "Pick")
+		g.set_editable(2, true)
+		g.set_tooltip_text(2, "Objects selectable in the views")
+		g.set_metadata(2, "objects_pick")
 		for it in objs:
 			var row := _tree.create_item(g)
 			row.set_metadata(0, it.uid)
@@ -305,6 +315,28 @@ func _rebuild_list() -> void:
 	var n_conf := conflicts.size()
 	_count_lbl.text = "%d fixtures · %d objects%s" % [rig.fixtures().size(), rig.objects().size(), ("  ·  %d conflicts" % n_conf) if n_conf > 0 else ""]
 	_count_lbl.add_theme_color_override("font_color", UI.RED if n_conf > 0 else UI.DIM)
+
+
+var objects_selectable := true
+
+
+func _on_tree_edited() -> void:
+	var it := _tree.get_edited()
+	if it and it.get_metadata(2) == "objects_pick":
+		set_objects_selectable(it.is_checked(2))
+
+
+func set_objects_selectable(on: bool) -> void:
+	objects_selectable = on
+	_settings.objects_pick = on
+	_save_settings()
+	if not on:
+		select(selection.filter(func(u): return rig.get_item(u).get("kind", "") == "fixture"))
+
+
+## Physics layers a click in a view may hit.
+func pick_mask() -> int:
+	return RigScene.PICK_MASK if objects_selectable else 2
 
 
 func _sync_tree_selection() -> void:
@@ -884,6 +916,7 @@ func _load_settings() -> void:
 		if d is Dictionary:
 			_settings = d
 	_cams = _settings.get("cams", {})
+	objects_selectable = bool(_settings.get("objects_pick", true))
 
 
 func _save_settings() -> void:

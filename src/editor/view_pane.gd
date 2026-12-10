@@ -198,7 +198,7 @@ func _ray(p: Vector2) -> Array:
 
 func pick(p: Vector2) -> int:
 	var r := _ray(p)
-	var q := PhysicsRayQueryParameters3D.create(r[0], r[0] + r[1] * 400.0, RigScene.PICK_MASK)
+	var q := PhysicsRayQueryParameters3D.create(r[0], r[0] + r[1] * 400.0, ed.pick_mask())
 	q.collide_with_areas = true
 	var best := -1
 	var space: PhysicsDirectSpaceState3D = ed.world.direct_space_state
@@ -537,6 +537,8 @@ func _finish_box(add: bool) -> void:
 	var r := Rect2(_press_pos, _last_pos - _press_pos).abs()
 	var picked: Array = []
 	for it in ed.rig.items:
+		if it.kind != "fixture" and not ed.objects_selectable:
+			continue
 		var w := Vector3(it.pos[0], it.pos[1], it.pos[2])
 		if _visible_pt(w) and r.has_point(_screen(w)):
 			picked.append(it.uid)

@@ -506,9 +506,11 @@ func _mouse_motion(e: InputEventMouseMotion) -> void:
 			overlay.queue_redraw()
 		"maybe_free":
 			if e.position.distance_to(_press_pos) > 5.0:
+				ed.rig.begin()  # copy + move = one undo step
 				if _alt_copy:
 					ed.select(ed.rig.duplicate_items(ed.selection))
 				_begin_free_drag()
+				ed.rig.end()
 		"move_free":
 			_drag_free(e.position)
 		"move_axis", "rotate_axis", "scale_axis":
@@ -562,11 +564,11 @@ func _snapshot_start() -> void:
 
 
 func _begin_drag(axis: int, copy: bool) -> void:
+	ed.rig.begin()  # copy + move = one undo step
 	if copy:
 		ed.select(ed.rig.duplicate_items(ed.selection))
 	_axis = axis
 	_mode = ed.tool + "_axis"
-	ed.rig.begin()
 	_snapshot_start()
 
 
@@ -631,11 +633,21 @@ func _drag_axis(p: Vector2, d: Vector2) -> void:
 				var size: Array = (_start[uid].size as Array).duplicate()
 				if size.is_empty():
 					continue  # fixtures don't scale
-				var idx := _axis
+				# Sizes are local: grow the side that lines up with the dragged
+				# world axis (a box turned 90° about Y grows its depth on X).
+				var b := Basis.from_euler((_start[uid].rot as Vector3) * (PI / 180.0))
+				var best := 0
+				var best_d := -1.0
+				for k in 3:
+					var dk := absf(b[k].dot(AXES[_axis]))
+					if dk > best_d:
+						best_d = dk
+						best = k
+				var idx := best
 				if size.size() == 2:
-					if _axis == 1:
-						continue
-					idx = 0 if _axis == 0 else 1
+					if best == 1:
+						continue  # planes have no height
+					idx = 0 if best == 0 else 1
 				size[idx] = maxf(0.05, _snap(float(size[idx]) + _accum, 0.1))
 				ed.rig.update(uid, {"size": size})
 

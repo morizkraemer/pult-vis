@@ -273,7 +273,10 @@ func _add_beam(n: Node3D, g: Dictionary) -> void:
 	var light := SpotLight3D.new()
 	light.name = "Light"
 	light.light_volumetric_fog_energy = BEAM_FOG_ENERGY
-	light.light_specular = 0.6
+	# Low: Godot lights are points, so on a glossy floor the lamp's specular
+	# highlight stretches into a bright streak that reads as a second beam
+	# going down through the floor (Moriz, 10 Dec). 0.1 keeps a faint sheen.
+	light.light_specular = 0.1
 	light.spot_range = BEAM_RANGE
 	light.spot_attenuation = BEAM_ATTENUATION
 	light.spot_angle = angle * 0.5

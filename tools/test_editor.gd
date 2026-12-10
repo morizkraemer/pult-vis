@@ -88,9 +88,7 @@ func _fx_center(uid: int) -> Vector3:
 func _open_value(t: GdtfType) -> int:
 	for ch in t.modes[0].channels:
 		if ch.attribute == "Shutter1":
-			for f in ch.functions:
-				if f.attribute == "Shutter1" and String(f.name).to_lower().contains("open"):
-					return f.dmx_from
+			return load("res://tools/floor_shot.gd").open_value(ch)
 	return 255
 
 

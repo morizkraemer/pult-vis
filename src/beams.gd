@@ -292,6 +292,11 @@ void fragment() {
 """
 
 static var _beam_shader: Shader
+## Stand-in when ScatterFX draws the haze: same instance uniforms, no pixels.
+static var _off_shader: Shader
+static var _scatter_mode := false
+## Group of every beam volume (ScatterRig reads beams from it).
+const GROUP := &"pultvis_beam"
 static var _halo_shader: Shader
 static var _shared: ShaderMaterial
 static var _halo_mat: ShaderMaterial
@@ -338,7 +343,7 @@ static func shared_material() -> ShaderMaterial:
 
 static func _new_material() -> ShaderMaterial:
 	var m := ShaderMaterial.new()
-	m.shader = _beam_shader
+	m.shader = _off_shader_get() if _scatter_mode else _beam_shader
 	m.set_shader_parameter("noise_tex", _noise_tex())
 	m.set_shader_parameter("haze", _haze)
 	m.set_shader_parameter("steps", _steps)
@@ -411,6 +416,7 @@ static func make_beam(beam_angle_deg: float, field_angle_deg: float, lens_radius
 	mi.name = "BeamVolume"
 	mi.mesh = _mesh()
 	mi.material_override = shared_material()
+	mi.add_to_group(GROUP)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	mi.set_instance_shader_parameter("beam_lens_radius", lens_radius)
@@ -458,6 +464,50 @@ static func make_halo(lens_radius: float) -> MeshInstance3D:
 	mi.custom_aabb = AABB(Vector3(-1, -1, -1), Vector3(2, 2, 2))
 	mi.set_instance_shader_parameter("beam_lens_radius", lens_radius)
 	return mi
+
+
+const OFF_SHADER := """
+shader_type spatial;
+render_mode unshaded, shadows_disabled, depth_draw_never, cull_disabled;
+uniform sampler2D gobo_tex : source_color;
+uniform bool has_gobo = false;
+uniform float gobo_rotation = 0.0;
+instance uniform float beam_row = -1.0;
+instance uniform vec4 beam_color : source_color = vec4(1.0);
+instance uniform float beam_intensity = 1.0;
+instance uniform float beam_length = 20.0;
+instance uniform float beam_lens_radius = 0.07;
+instance uniform float beam_tan = 0.15;
+instance uniform float beam_field = 1.25;
+instance uniform float beam_exp = 4.0;
+void vertex() {
+	// Degenerate: every vertex at one point outside the clip volume.
+	POSITION = vec4(0.0, 0.0, -2.0, 1.0) + 0.0 * vec4(beam_row + beam_color.r + beam_intensity + beam_length + beam_lens_radius + beam_tan + beam_field + beam_exp);
+}
+void fragment() {
+	ALBEDO = vec3(0.0);
+}
+"""
+
+
+static func _off_shader_get() -> Shader:
+	if _off_shader == null:
+		_off_shader = Shader.new()
+		_off_shader.code = OFF_SHADER
+	return _off_shader
+
+
+## true: ScatterFX (compute) draws the haze scatter, beam volumes draw nothing
+## (they still carry the per-beam data). Lens halos stay.
+static func set_scatter_mode(on: bool) -> void:
+	_scatter_mode = on
+	shared_material()
+	for m in _materials:
+		m.shader = _off_shader_get() if on else _beam_shader
+
+
+static func scatter_mode() -> bool:
+	return _scatter_mode
 
 
 static func set_haze(amount: float) -> void:

@@ -83,6 +83,10 @@ var venue := true
 ## HazeBox volumes (lit by the spot lights with their shadows); off on low.
 ## null = by quality.
 var froxel_haze = null
+## Haze scatter pass (ScatterFX, compute): null = by quality (medium/high on,
+## low uses the cheaper cone shader), true/false forces it.
+var scatter = null
+var scatter_rig: ScatterRig
 ## Volumetric fog settings per quality: [width, depth, length m, beam core gain].
 const FOG_QUALITY := {"low": [64, 48, 30.0, 1.0], "medium": [128, 96, 28.0, 0.8], "high": [192, 128, 28.0, 0.8]}
 
@@ -104,6 +108,8 @@ static func current_quality() -> String:
 
 func _ready() -> void:
 	_build_environment()
+	scatter_rig = ScatterRig.new(self)
+	add_child(scatter_rig)
 	if not venue:
 		# Nothing around the scene: black void, faint fill so fixture bodies read.
 		environment.background_mode = Environment.BG_COLOR
@@ -650,5 +656,8 @@ func set_quality(q: String) -> void:
 		vp.positional_shadow_atlas_quad_1 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_16
 		vp.positional_shadow_atlas_quad_2 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_16
 		vp.positional_shadow_atlas_quad_3 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_64
+	if scatter_rig:
+		scatter_rig.set_quality(q)
+		scatter_rig.set_active(scatter if scatter != null else q != "low")
 	set_haze(haze)  # low turns the froxel fog off (beam shader only)
 	quality_changed.emit(q)

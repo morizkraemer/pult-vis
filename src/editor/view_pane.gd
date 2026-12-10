@@ -572,7 +572,8 @@ func _snapshot_start() -> void:
 		if it.is_empty():
 			continue
 		_start[uid] = {"pos": Vector3(it.pos[0], it.pos[1], it.pos[2]), "rot": Vector3(it.rot[0], it.rot[1], it.rot[2]),
-			"size": (it.get("size", []) as Array).duplicate()}
+			"size": (it.get("size", []) as Array).duplicate(), "length": float(it.get("length", 0.0)),
+			"length_axis": (1 if it.get("piece") == "tower" else 0) if it.get("kind") == "truss" and it.get("piece") != "corner" else -1}
 	_start_center = _sel_center()
 	_accum = 0.0
 
@@ -644,6 +645,10 @@ func _drag_axis(p: Vector2, d: Vector2) -> void:
 		"scale_axis":
 			_accum += d.dot(s[0]) / maxf(s[1], 0.001)
 			for uid in _start:
+				if int(_start[uid].length_axis) == _axis:
+					# truss: the scale handle along its axis changes the length
+					ed.rig.update(uid, {"length": maxf(0.5, _snap(float(_start[uid].length) + _accum, 0.5))})
+					continue
 				var size: Array = (_start[uid].size as Array).duplicate()
 				if size.is_empty():
 					continue  # fixtures don't scale

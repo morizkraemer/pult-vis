@@ -85,6 +85,8 @@ func _key(it: Dictionary) -> String:
 	match it.kind:
 		"fixture":
 			return "f|%s|%s" % [it.gdtf, it.mode]
+		"truss":
+			return "t|%s|%s|%.2f" % [it.style, it.piece, it.length]
 		_:
 			return it.kind
 
@@ -96,6 +98,8 @@ func _build(it: Dictionary) -> Node3D:
 			n = _build_fixture(it)
 		"haze":
 			n = _build_haze()
+		"truss":
+			n = _build_truss(it)
 		_:
 			n = _build_solid(it.kind)
 	n.set_meta("uid", it.uid)
@@ -163,6 +167,48 @@ func _build_solid(kind: String) -> Node3D:
 	cs.shape = BoxShape3D.new()
 	body.add_child(cs)
 	return body
+
+
+## Truss piece: shared cached mesh + one box collider (layer 1, so it can be
+## picked and beams stop at it).
+func _build_truss(it: Dictionary) -> Node3D:
+	var body := StaticBody3D.new()
+	body.collision_layer = 1
+	body.collision_mask = 0
+	add_child(body)
+	var mi := MeshInstance3D.new()
+	mi.name = "Mesh"
+	mi.mesh = Truss.mesh_for(it)
+	mi.material_override = Truss.material()
+	body.add_child(mi)
+	var box := Truss.local_aabb(it)
+	var cs := CollisionShape3D.new()
+	cs.name = "Shape"
+	var sh := BoxShape3D.new()
+	sh.size = box.size.max(Vector3(0.05, 0.05, 0.05))
+	cs.shape = sh
+	cs.position = box.get_center()
+	body.add_child(cs)
+	return body
+
+
+## Distance from each fixture's origin up to the top of its body (its clamp
+## point when hanging), from the built nodes. uid -> metres.
+func clamp_offsets(uids: Array) -> Dictionary:
+	var out := {}
+	for uid in uids:
+		var n = _nodes.get(uid)
+		if n is VisFixture:
+			# in the fixture's own frame (rot 0 = hanging), so it is right even
+			# for a fixture that currently stands or sits on a wall
+			var fx := n as VisFixture
+			var inv := fx.global_transform.affine_inverse()
+			var top := -INF
+			for m in fx._meshes:
+				if is_instance_valid(m) and m.mesh != null:
+					top = maxf(top, (inv * m.global_transform * m.get_aabb()).end.y)
+			out[uid] = top if top > -INF else 0.15
+	return out
 
 
 func _build_haze() -> Node3D:

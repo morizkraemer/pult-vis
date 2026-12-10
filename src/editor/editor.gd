@@ -317,8 +317,14 @@ func _rebuild_list() -> void:
 			row.set_metadata(0, it.uid)
 			row.set_text(0, it.name)
 			row.set_expand_right(0, true)
-			var s: Array = it.size
-			var desc := "plane %.0f × %.0f m" % [s[0], s[1]] if it.kind == "plane" else ("%s %.1f × %.1f × %.1f m" % ["haze box" if it.kind == "haze" else "box", s[0], s[1], s[2]])
+			var s: Array = it.get("size", [])
+			var desc := ""
+			if it.kind == "truss":
+				desc = LibraryPopover.truss_label(it)
+			elif it.kind == "plane":
+				desc = "plane %.0f × %.0f m" % [s[0], s[1]]
+			else:
+				desc = "%s %.1f × %.1f × %.1f m" % ["haze box" if it.kind == "haze" else "box", s[0], s[1], s[2]]
 			if it.kind == "haze":
 				desc += " · %.0f %%" % (it.density * 100.0)
 			row.set_text(1, desc)
@@ -476,7 +482,8 @@ func _rebuild_selection_panel() -> void:
 		_sel_box.add_child(UI.segmented([["hang", "Hanging"], ["stand", "Standing"], ["wall", "Wall"]], cur, func(v): _orient(fx, v)))
 
 	var objs: Array = items.filter(func(it): return it.kind != "fixture")
-	if objs.size() == 1:
+	TrussTools.inspector(self, items, fx, objs)
+	if objs.size() == 1 and objs[0].kind != "truss":
 		var o: Dictionary = objs[0]
 		_sel_box.add_child(UI.caps("Size" if o.kind != "haze" else "Haze box"))
 		var sg := GridContainer.new()
@@ -729,6 +736,8 @@ func place_pending(at: Vector3, pane: ViewPane) -> void:
 			made.append(rig.add({"kind": "box", "size": [2.0, 1.0, 2.0], "pos": [_sn(at.x), _sn(at.y) + 0.5, _sn(at.z)]}))
 		"haze":
 			made.append(rig.add({"kind": "haze", "size": [12.0, 7.0, 10.0], "pos": [_sn(at.x), _sn(at.y) + 3.5, _sn(at.z)], "density": 0.5, "variation": 0.7}))
+		"truss":
+			made.append(rig.add(TrussTools.placed(d, at, pane.view, _sn)))
 	rig.end()
 	select(made)
 	for p in panes:

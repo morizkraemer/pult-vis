@@ -5,11 +5,12 @@ extends RefCounted
 ##
 ## Item (Dictionary):
 ##   uid: int (unique in this rig, never reused)
-##   kind: "fixture" | "plane" | "box" | "haze"
+##   kind: "fixture" | "plane" | "box" | "haze" | "truss"
 ##   name: String, pos: [x, y, z] metres, rot: [x, y, z] degrees
 ##   fixture: id (int), gdtf (path), type (display name), mode, channels (int),
 ##            universe (int, 1-based), address (int, 1-based)
 ##   plane: size [w, d]; box: size [w, h, d]; haze: size [w, h, d], density, variation
+##   truss: style (F34/F44/F33/F32), piece (straight/corner/tower), length (see Truss)
 
 signal changed
 
@@ -287,7 +288,71 @@ func _normalize(it: Dictionary) -> Dictionary:
 			if it.kind == "haze":
 				it.density = clampf(float(it.get("density", 0.5)), 0.0, 1.0)
 				it.variation = clampf(float(it.get("variation", 0.7)), 0.0, 1.0)
+		"truss":
+			it.style = String(it.get("style", "F34"))
+			if not Truss.STYLES.has(it.style):
+				it.style = "F34"
+			it.piece = String(it.get("piece", "straight"))
+			if not (it.piece in Truss.PIECES):
+				it.piece = "straight"
+			it.length = clampf(float(it.get("length", 3.0)), 0.1, 100.0)
+			it.erase("size")
+			it.name = String(it.get("name", "Tower" if it.piece == "tower" else ("Corner" if it.piece == "corner" else "Truss")))
 	return it
+
+
+## Truss items.
+func trusses() -> Array:
+	return items.filter(func(it): return it.kind == "truss")
+
+
+## Moves fixtures so they hang under a truss bottom chord: under `onto` (a truss
+## uid, spread evenly along it in the given order) or, when onto is 0, under the
+## nearest chord to each fixture. `top` = uid -> distance from the fixture origin
+## up to its clamp point (metres; 0 when unknown). Returns how many moved.
+func hang_on_truss(uids: Array, onto := 0, top := {}) -> int:
+	var fx: Array = uids.map(func(u): return get_item(u)).filter(func(it): return not it.is_empty() and it.kind == "fixture")
+	if fx.is_empty():
+		return 0
+	var moved := 0
+	begin()
+	if onto != 0 and get_item(onto).get("kind") == "truss":
+		var lines := Truss.hang_lines(get_item(onto))
+		if not lines.is_empty():
+			# chord nearest to the fixtures' average position (front / back chord)
+			var avg := Vector3.ZERO
+			for it in fx:
+				avg += Vector3(it.pos[0], it.pos[1], it.pos[2])
+			avg /= fx.size()
+			var line: Array = lines[0]
+			for l in lines:
+				if Geometry3D.get_closest_point_to_segment(avg, l[0], l[1]).distance_to(avg) < Geometry3D.get_closest_point_to_segment(avg, line[0], line[1]).distance_to(avg):
+					line = l
+			var a: Vector3 = line[0]
+			var b: Vector3 = line[1]
+			# keep the current left-to-right order along the truss
+			var dir := (b - a).normalized()
+			fx.sort_custom(func(p, q): return Vector3(p.pos[0], p.pos[1], p.pos[2]).dot(dir) < Vector3(q.pos[0], q.pos[1], q.pos[2]).dot(dir))
+			var n := fx.size()
+			for i in n:
+				var q := a.lerp(b, (float(i) + 0.5) / n)
+				_hang(fx[i], q, top)
+				moved += 1
+	else:
+		var tr := trusses()
+		for it in fx:
+			var hp := Truss.nearest_hang_point(tr, Vector3(it.pos[0], it.pos[1], it.pos[2]))
+			if hp.is_empty():
+				continue
+			_hang(it, hp.point, top)
+			moved += 1
+	end()
+	return moved
+
+
+func _hang(it: Dictionary, clamp_point: Vector3, top: Dictionary) -> void:
+	var off := float(top.get(it.uid, 0.0))
+	update(it.uid, {"pos": [clamp_point.x, clamp_point.y - off, clamp_point.z], "rot": [0.0, it.rot[1], 0.0]})
 
 
 # ---------------------------------------------------------------- undo
@@ -438,6 +503,10 @@ func import_patch_json(text: String, resolve: Callable) -> PackedStringArray:
 		if kind == "haze":
 			it.density = o.get("density", 0.5)
 			it.variation = o.get("variation", 0.7)
+		if kind == "truss":
+			for k in ["style", "piece", "length"]:
+				if o.has(k):
+					it[k] = o[k]
 		if o.has("name"):
 			it.name = o.name
 		list.append(it)

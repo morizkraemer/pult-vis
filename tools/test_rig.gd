@@ -64,5 +64,66 @@ func _initialize() -> void:
 	var errs := r2.import_patch_json(txt, func(k): return {"path": "/x/mh1.gdtf", "type": "MH1", "modes": PackedStringArray(["17ch"]), "channels": func(_m): return 17} if k == "mh1" else {})
 	check(errs.is_empty() and r2.items.size() == 2, "import")
 	check(r2.fixtures()[0].mode == "17ch" and r2.fixtures()[0].universe == 2, "import fields")
+	_arrange_tests()
 	print("rig tests: %d checks, %d failed" % [_n, _fails])
 	quit(1 if _fails > 0 else 0)
+
+
+func _near(a: float, b: float) -> bool:
+	return absf(a - b) < 0.001
+
+
+func _arrange_tests() -> void:
+	var pos := [Vector3(3, 6, 1), Vector3(0, 5, 0), Vector3(1, 7, 2)]
+	var d := Arrange.distribute(pos, 0, -5, 5)
+	check(_near(d[0].x, -5) and _near(d[1].x, 0) and _near(d[2].x, 5), "distribute range")
+	check(_near(d[0].y, 6) and _near(d[2].z, 2), "distribute keeps other axes")
+	check(_near(Arrange.distribute([Vector3.ZERO], 0, 2, 4)[0].x, 3), "distribute single -> middle")
+	var al := Arrange.align(pos, 1, "min")
+	check(al.all(func(p): return _near(p.y, 5)), "align min")
+	al = Arrange.align(pos, 1, "center")
+	check(al.all(func(p): return _near(p.y, 6)), "align centre")
+	al = Arrange.align(pos, 2, "value", 4.0)
+	check(al.all(func(p): return _near(p.z, 4)), "align value")
+	var sp := Arrange.spacing(pos, 0, 2.0, "first")
+	check(_near(sp[0].x, 3) and _near(sp[2].x, 7), "spacing first")
+	sp = Arrange.spacing(pos, 0, 2.0, "center")
+	check(_near(sp[0].x, -0.5) and _near(sp[2].x, 3.5), "spacing centre (span 0..3)")
+	sp = Arrange.spacing(pos, 0, 1.0, "last")
+	check(_near(sp[2].x, 1) and _near(sp[0].x, -1), "spacing last")
+	# order
+	var items := [{"kind": "fixture", "id": 12, "uid": 1, "pos": [5, 0, 0]}, {"kind": "fixture", "id": 3, "uid": 2, "pos": [9, 0, 0]},
+		{"kind": "box", "uid": 3, "pos": [-1, 0, 0]}]
+	check(Arrange.order(items, 0, "id").map(func(i): return i.uid) == [2, 1, 3], "order by id, objects last")
+	check(Arrange.order(items, 0, "pos").map(func(i): return i.uid) == [3, 1, 2], "order by position")
+	check(Arrange.order(items, 0, "pick", true).map(func(i): return i.uid) == [3, 2, 1], "pick order reversed")
+	# circle
+	var c := Arrange.circle([Vector3(0, 4, 0), Vector3(0, 4, 0), Vector3(0, 4, 0), Vector3(0, 4, 0)], Vector3(1, 0, 1), 2.0, 360.0)
+	check(_near(c[0][0].z, 3) and _near(c[0][0].x, 1) and _near(c[0][0].y, 4), "circle start at +Z")
+	check(_near(c[0][2].z, -1), "circle opposite")
+	check(_near(absf(c[1][0]), 180.0), "circle faces centre %s" % c[1][0])
+	var arc := Arrange.circle([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO], Vector3.ZERO, 1.0, 90.0)
+	check(_near(arc[0][2].x, 1) and _near(arc[0][2].z, 0), "arc ends at 90")
+	# mirror
+	check(_near(Arrange.mirror_value(3, 1), -1), "mirror value")
+	check(Arrange.mirror_rot(Vector3(10, 30, 5), 0) == Vector3(10, -30, -5), "mirror rotation X")
+	# snap: a 2 m box whose bottom is at 6 m, fixture box 0.5 m tall hanging from its pivot
+	var truss := Arrange.object_aabb({"kind": "box", "pos": [0, 7, 0], "rot": [0, 0, 0], "size": [4, 2, 0.4]})
+	check(_near(truss.position.y, 6) and _near(truss.size.x, 4), "object aabb")
+	var rot := Arrange.object_aabb({"kind": "box", "pos": [0, 7, 0], "rot": [0, 90, 0], "size": [4, 2, 0.4]})
+	check(_near(rot.size.x, 0.4) and _near(rot.size.z, 4), "object aabb rotated")
+	var floor := Arrange.object_aabb({"kind": "plane", "pos": [0, 0, 0], "rot": [0, 0, 0], "size": [20, 20]})
+	var fxbox := AABB(Vector3(-0.2, 4.5, -0.2), Vector3(0.4, 0.5, 0.4))  # pivot y 5 = its top
+	check(_near(Arrange.snap_y(fxbox, 5.0, [truss, floor], "hang"), 6.0), "hang under the box")
+	check(_near(Arrange.snap_y(fxbox, 5.0, [truss, floor], "stand"), 5.0 + 0.01 - 4.5), "stand on the floor")
+	check(Arrange.snap_y(AABB(Vector3(9, 1, 9), Vector3.ONE * 0.2), 1.0, [truss], "hang") == null, "nothing above")
+	# expressions
+	check(_near(Arrange.eval_expr("2.5", 9, 0, 3), 2.5), "expr value")
+	check(_near(Arrange.eval_expr("+0.5", 1, 0, 3), 1.5), "expr add")
+	check(_near(Arrange.eval_expr("+-0.5", 1, 0, 3), 0.5), "expr add negative")
+	check(_near(Arrange.eval_expr("-=2", 1, 0, 3), -1), "expr -=")
+	check(_near(Arrange.eval_expr("-5", 1, 0, 3), -5), "expr negative value")
+	check(_near(Arrange.eval_expr("*2", 1.5, 0, 3), 3), "expr scale")
+	check(_near(Arrange.eval_expr("-5..5", 0, 1, 3), 0) and _near(Arrange.eval_expr("-5..5", 0, 2, 3), 5), "expr range")
+	check(_near(Arrange.eval_expr("0..+1.5", 0, 2, 3), 3), "expr step")
+	check(Arrange.eval_expr("abc", 0, 0, 1) == null, "expr junk")

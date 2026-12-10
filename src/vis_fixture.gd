@@ -9,11 +9,12 @@ extends Node3D
 
 const StageScript := preload("res://src/stage.gd")
 
-const BEAM_ENERGY_PER_LM := 30.0 / 7000.0
-const BEAM_FOG_ENERGY := 2.5
-const BEAM_RANGE := 26.0
-const BEAM_ATTENUATION := 0.6
-const BEAM_ANGLE_ATTENUATION := 2.5
+const BEAM_ENERGY_PER_LM := 60.0 / 7000.0
+## Godot's froxel fog only adds a soft glow around the crisp shader beam.
+const BEAM_FOG_ENERGY := 0.35
+const BEAM_RANGE := 30.0
+const BEAM_ATTENUATION := 1.0
+const BEAM_ANGLE_ATTENUATION := 0.6
 const MAX_THROW := 30.0
 ## Pan/tilt follow DMX with this time constant (s): smooths 30-44 Hz steps.
 const MOVE_SMOOTH := 0.04
@@ -264,10 +265,15 @@ func _add_beam(n: Node3D, g: Dictionary) -> void:
 	light.shadow_normal_bias = 1.0
 	light.visible = false
 	n.add_child(light)
-	var cone: MeshInstance3D = StageScript.make_beam_cone(angle, 10.0)
-	cone.set_instance_shader_parameter("beam_lens_radius", radius)
+	var field: float = clampf(g.get("field_angle", angle * 1.2), angle, 140.0)
+	if field <= angle * 1.02:
+		field = angle * 1.15  # many GDTFs repeat the beam angle; real beams have a soft edge
+	var cone: MeshInstance3D = BeamFX.make_beam(angle, field, radius)
 	cone.visible = false
 	n.add_child(cone)
+	var halo: MeshInstance3D = BeamFX.make_halo(radius)
+	halo.visible = false
+	n.add_child(halo)
 	# Emissive lens disc facing -Z (out of the fixture).
 	var disc := CylinderMesh.new()
 	disc.top_radius = radius
@@ -284,8 +290,8 @@ func _add_beam(n: Node3D, g: Dictionary) -> void:
 	lens.rotation.x = PI / 2.0
 	lens.position.z = -0.003
 	n.add_child(lens)
-	_beams.append({"node": n, "light": light, "cone": cone, "lens_mat": lens_mat,
-		"angle": angle, "base_angle": angle, "lumens": lumens, "radius": radius, "gobo": null})
+	_beams.append({"node": n, "light": light, "cone": cone, "halo": halo, "lens_mat": lens_mat,
+		"angle": angle, "base_angle": angle, "field_ratio": field / angle, "lumens": lumens, "radius": radius, "gobo": null})
 
 
 ## A mode without Beam geometries (badly made GDTFs, LED bars): every
@@ -325,7 +331,7 @@ func _fit_lenses() -> void:
 				front = minf(front, box.position.z)
 		if front < 0.0:
 			for c in n.get_children():
-				if c is SpotLight3D or c is MeshInstance3D:
+				if c is SpotLight3D or c is MeshInstance3D or c is GeometryInstance3D:
 					(c as Node3D).position.z += front - 0.002
 
 
@@ -562,11 +568,13 @@ func _slot_gobo(w: Dictionary) -> Texture2D:
 func _set_beam(b: Dictionary, col_lin: Color, intensity: float, angle: float, gobo: Texture2D) -> void:
 	var light: SpotLight3D = b.light
 	var cone: MeshInstance3D = b.cone
+	var halo: MeshInstance3D = b.halo
 	var lens_mat: StandardMaterial3D = b.lens_mat
 	var on := intensity > 0.002
 	var col := col_lin.linear_to_srgb() if col_lin.r + col_lin.g + col_lin.b > 0.0 else Color(0, 0, 0)
 	light.visible = on
 	cone.visible = on
+	halo.visible = on
 	if not on:
 		lens_mat.albedo_color = Color(0.02, 0.02, 0.025)
 		return
@@ -578,25 +586,47 @@ func _set_beam(b: Dictionary, col_lin: Color, intensity: float, angle: float, go
 	light.spot_angle = clampf(angle * 0.5, 0.5, 89.0)
 	light.light_projector = gobo
 	light.shadow_enabled = StageScript.light_shadows()
-	var throw := _throw(b.node)
-	StageScript.update_beam_cone(cone, angle, throw)
+	var throw := _throw(b.node, angle * float(b.field_ratio) * 0.5)
+	BeamFX.shape(cone, angle, angle * float(b.field_ratio), throw)
+	if gobo != b.gobo:
+		cone.material_override = BeamFX.material_for(gobo, cone.material_override as ShaderMaterial)
+		b.gobo = gobo
 	cone.set_instance_shader_parameter("beam_color", col)
 	cone.set_instance_shader_parameter("beam_intensity", intensity * lm)
+	for k in ["beam_tan", "beam_field"]:
+		halo.set_instance_shader_parameter(k, cone.get_instance_shader_parameter(k))
+	halo.set_instance_shader_parameter("beam_color", col)
+	halo.set_instance_shader_parameter("beam_intensity", intensity * clampf(lm, 0.5, 2.0))
 	# Hot lens: over 1.0 so it blooms.
 	lens_mat.albedo_color = Color(col.r, col.g, col.b) * (1.0 + 7.0 * intensity * clampf(lm, 0.3, 2.0))
 
 
-## Distance along the beam to the first thing it hits (physics, then floor).
-func _throw(n: Node3D) -> float:
+## How far the beam volume reaches (along the beam axis). Rays go out along
+## the axis and around the beam edge; the longest hit (physics, else the
+## floor plane), plus a margin for corners between the rays (where a wall
+## meets the floor), sets the length. The shader cuts the volume at the scene
+## depth, so this only has to be long enough without running far through walls.
+const _THROW_DIRS: Array[Vector2] = [Vector2(0, 0),
+	Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1),
+	Vector2(0.7071, 0.7071), Vector2(-0.7071, 0.7071), Vector2(0.7071, -0.7071), Vector2(-0.7071, -0.7071),
+	Vector2(0.5, 0), Vector2(-0.5, 0), Vector2(0, 0.5), Vector2(0, -0.5)]
+
+func _throw(n: Node3D, half_angle_deg: float = 0.0) -> float:
 	var from := n.global_position
-	var dir := -n.global_basis.z.normalized()
-	var d := MAX_THROW
-	if dir.y < -0.001:
-		d = minf(d, (from.y - floor_y) / -dir.y)
+	var b := n.global_basis.orthonormalized()
+	var axis := -b.z
 	var space := get_world_3d().direct_space_state if is_inside_tree() else null
-	if space != null:
-		var q := PhysicsRayQueryParameters3D.create(from + dir * 0.05, from + dir * d)
-		var hit := space.intersect_ray(q)
-		if not hit.is_empty():
-			d = from.distance_to(hit.position)
-	return maxf(d + 0.3, 0.5)
+	var tn := tan(deg_to_rad(clampf(half_angle_deg, 0.0, 70.0)))
+	var reach := 0.0
+	for off in _THROW_DIRS:
+		var dir := (axis + (b.x * off.x + b.y * off.y) * tn).normalized()
+		var d := MAX_THROW
+		if dir.y < -0.001:
+			d = minf(d, (from.y - floor_y) / -dir.y)
+		if space != null:
+			var q := PhysicsRayQueryParameters3D.create(from + dir * 0.05, from + dir * d)
+			var hit := space.intersect_ray(q)
+			if not hit.is_empty():
+				d = from.distance_to(hit.position)
+		reach = maxf(reach, d * dir.dot(axis))
+	return minf(reach * 1.3 + 1.0, MAX_THROW * 1.5)

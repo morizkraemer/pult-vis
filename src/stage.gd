@@ -77,6 +77,10 @@ void fragment() {
 var hang_lines: Array = []
 var quality: String = "medium"
 var haze: float = 0.5
+## false: environment only (haze, bloom, quality); no venue, deck, drapes or trusses.
+var venue := true
+## Also run Godot's volumetric fog (soft glow around lit areas). Off by default.
+var froxel_haze := false
 
 var environment: Environment
 var world_environment: WorldEnvironment
@@ -96,10 +100,18 @@ static func current_quality() -> String:
 
 func _ready() -> void:
 	_build_environment()
-	_build_venue()
-	_build_stage()
-	_build_drapes()
-	_build_default_rig()
+	if not venue:
+		# Nothing around the scene: black void, faint fill so fixture bodies read.
+		environment.background_mode = Environment.BG_COLOR
+		environment.background_color = Color(0.008, 0.008, 0.01)
+		environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		environment.ambient_light_color = Color(0.32, 0.33, 0.36)
+		environment.ambient_light_energy = 0.4
+	if venue:
+		_build_venue()
+		_build_stage()
+		_build_drapes()
+		_build_default_rig()
 	set_haze(haze)
 	set_quality(quality)
 
@@ -130,7 +142,8 @@ func _build_environment() -> void:
 	env.ambient_light_energy = 0.5
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 
-	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	# ACES keeps saturated beam colours (AgX/Filmic wash reds and blues towards pink/white).
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 1.0
 	env.tonemap_white = 12.0
 
@@ -549,7 +562,10 @@ func set_haze(amount: float) -> void:
 	if environment == null:
 		return
 	beam_material().set_shader_parameter("haze", haze)
-	if haze <= 0.001:
+	BeamFX.set_haze(haze)
+	# Godot's froxel fog bands visibly (slice lines across beams) and costs a lot;
+	# the beam shader carries the haze look. Opt in with froxel_haze.
+	if haze <= 0.001 or not froxel_haze:
 		environment.volumetric_fog_enabled = false
 		return
 	environment.volumetric_fog_enabled = true
@@ -566,6 +582,7 @@ func set_quality(q: String) -> void:
 	_quality = q
 	var vp := get_viewport()
 	var env := environment
+	BeamFX.set_steps({"low": 6, "medium": 12, "high": 20}[q])
 	match q:
 		"low":
 			RenderingServer.environment_set_volumetric_fog_volume_size(64, 48)
@@ -604,8 +621,9 @@ func set_quality(q: String) -> void:
 			if vp:
 				vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 				vp.scaling_3d_scale = 1.0
-				vp.msaa_3d = Viewport.MSAA_2X
-				vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+				# No MSAA: the beam shader reads the depth texture, which MSAA breaks.
+				vp.msaa_3d = Viewport.MSAA_DISABLED
+				vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
 				vp.use_taa = false
 				vp.positional_shadow_atlas_size = 4096
 	if vp:
@@ -613,4 +631,5 @@ func set_quality(q: String) -> void:
 		vp.positional_shadow_atlas_quad_1 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_16
 		vp.positional_shadow_atlas_quad_2 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_16
 		vp.positional_shadow_atlas_quad_3 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_64
+	set_haze(haze)  # low turns the froxel fog off (beam shader only)
 	quality_changed.emit(q)

@@ -1,0 +1,371 @@
+class_name BeamFX
+extends RefCounted
+## Volumetric light beams (v2).
+##
+## Each beam is a closed cone mesh drawn with its back faces only and no depth
+## test. Per pixel the shader intersects the view ray with the beam's cone
+## analytically, clips the segment at the scene depth (so beams stop where
+## they hit the floor or a box), and ray-marches the in-scattered light:
+##   - irradiance from the source falls off with distance (~1/d^p),
+##   - Henyey-Greenstein phase: brighter when you look into the beam,
+##   - soft beam edge between the GDTF beam angle (50 %) and field angle,
+##   - drifting 3D haze noise,
+##   - optional gobo: each sample is projected back onto the gobo plane, so
+##     the beam shows the gobo's shafts.
+## The lens gets a billboard halo that flares when the camera is inside the beam.
+##
+## Instance uniforms carry everything per beam except the gobo texture; a beam
+## with a gobo uses its own copy of the material (see material_for()).
+
+const BEAM_SHADER := """
+shader_type spatial;
+render_mode blend_add, depth_draw_never, depth_test_disabled, cull_front, unshaded, shadows_disabled, fog_disabled;
+
+uniform float haze = 0.5;            // 0..1, Stage.set_haze()
+uniform float intensity = 4.0;       // global beam brightness
+uniform int steps = 12;              // ray-march samples (quality)
+uniform float phase_g = 0.6;         // forward scattering of haze
+uniform float falloff_power = 1.2;   // 2 = physical inverse square; lower reads better on screen
+uniform float noise_amount = 0.65;
+uniform float noise_scale = 0.22;    // 1/m
+uniform sampler3D noise_tex : filter_linear, repeat_enable;
+uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
+uniform sampler2D gobo_tex : source_color, filter_linear_mipmap, repeat_disable;
+uniform bool has_gobo = false;
+uniform float gobo_rotation = 0.0;
+
+instance uniform vec4 beam_color : source_color = vec4(1.0);
+instance uniform float beam_intensity = 1.0;    // dimmer * lumen factor
+instance uniform float beam_length = 20.0;      // m, to the first hit
+instance uniform float beam_lens_radius = 0.07; // m
+instance uniform float beam_tan = 0.15;         // tan(beam angle / 2)
+instance uniform float beam_field = 1.25;       // field radius / beam radius (>= 1)
+
+
+// The mesh is a unit cone (z 0..-1, rim radius 1, lens cap radius 0); shape it here.
+void vertex() {
+	float z = -VERTEX.z;
+	float r = (beam_lens_radius + beam_tan * beam_length * z) * beam_field * 1.08;
+	vec2 dir = VERTEX.xy;   // unit direction on the rims, 0 at cap centres
+	VERTEX = vec3(dir * r, -z * beam_length);
+}
+
+float hg(float c, float g) {
+	float g2 = g * g;
+	return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
+}
+
+// Interleaved gradient noise: per-pixel jitter of the march start.
+float ign(vec2 p) {
+	return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+// Intersects ray o + t d (beam space) with the solid cone
+//   x^2 + y^2 <= (k w)^2, w = s0 - z, w in [s0, s0 + L]
+// and returns the inside interval (t0, t1); t1 <= t0 means a miss.
+vec2 cone_hit(vec3 o, vec3 d, float k, float s0, float L) {
+	float ow = s0 - o.z;
+	float dw = -d.z;
+	float k2 = k * k;
+	float A = d.x * d.x + d.y * d.y - k2 * dw * dw;
+	float B = 2.0 * (o.x * d.x + o.y * d.y - k2 * ow * dw);
+	float C = o.x * o.x + o.y * o.y - k2 * ow * ow;
+	// Slab w in [s0, s0 + L].
+	float ta, tb;
+	if (abs(dw) < 1e-6) {
+		if (ow < s0 || ow > s0 + L) return vec2(1.0, 0.0);
+		ta = -1e9; tb = 1e9;
+	} else {
+		float t_a = (s0 - ow) / dw;
+		float t_b = (s0 + L - ow) / dw;
+		ta = min(t_a, t_b); tb = max(t_a, t_b);
+	}
+	float disc = B * B - 4.0 * A * C;
+	float c0 = -1e9, c1 = 1e9;
+	if (abs(A) < 1e-7) {
+		// Ray parallel to the cone surface: one root.
+		if (abs(B) < 1e-7) {
+			if (C > 0.0) return vec2(1.0, 0.0);
+		} else {
+			float r = -C / B;
+			if (B > 0.0) c1 = r; else c0 = r;
+		}
+	} else if (disc < 0.0) {
+		if (A > 0.0) return vec2(1.0, 0.0);   // never inside
+		// A < 0 and no roots: always inside the double cone
+	} else {
+		float sq = sqrt(disc);
+		float r0 = (-B - sq) / (2.0 * A);
+		float r1 = (-B + sq) / (2.0 * A);
+		float lo = min(r0, r1), hi = max(r0, r1);
+		if (A > 0.0) {
+			c0 = lo; c1 = hi;
+		} else {
+			// Inside on (-inf, lo] and [hi, inf): pick the part on the w > 0 sheet.
+			if (ow + dw * hi > 0.0) { c0 = hi; } else { c1 = lo; }
+		}
+	}
+	return vec2(max(c0, ta), min(c1, tb));
+}
+
+void fragment() {
+	vec3 cam_w = INV_VIEW_MATRIX[3].xyz;
+	vec3 frag_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 rd_w = normalize(frag_w - cam_w);
+
+	// Distance to the scene along this ray.
+	float zd = texture(depth_tex, SCREEN_UV).r;
+	vec4 sv = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, zd, 1.0);
+	float t_scene = length(sv.xyz / sv.w);
+
+	// Beam space: apex region at the origin, beam along -Z.
+	mat3 R = mat3(normalize(MODEL_MATRIX[0].xyz), normalize(MODEL_MATRIX[1].xyz), normalize(MODEL_MATRIX[2].xyz));
+	vec3 o = (cam_w - MODEL_MATRIX[3].xyz) * R;
+	vec3 d = rd_w * R;
+	float tn = max(beam_tan, 1e-3);
+	float s0 = max(beam_lens_radius, 0.005) / tn;      // virtual apex behind the lens
+	float k = tn * beam_field;
+	vec2 seg = cone_hit(o, d, k, s0, beam_length);
+	float t0 = max(seg.x, 0.0);
+	float t1 = min(seg.y, t_scene);
+	if (t1 <= t0) discard;
+
+	float n_steps = float(steps);
+	float dt = (t1 - t0) / n_steps;
+	float j = ign(FRAGCOORD.xy + vec2(TIME * 37.0, 0.0));
+	float inner = max(2.0 - beam_field, 0.0);
+	float ca = cos(gobo_rotation), sa = sin(gobo_rotation);
+	vec3 acc = vec3(0.0);
+	for (int i = 0; i < steps; i++) {
+		float t = t0 + (float(i) + j) * dt;
+		vec3 p = o + d * t;
+		float w = max(s0 - p.z, s0);
+		float rad = tn * w;                         // beam-angle (50 %) radius here
+		vec2 xy = p.xy / rad;
+		float rn = length(xy);
+		float prof = 1.0 - smoothstep(inner, beam_field, rn);
+		if (prof <= 0.0) continue;
+		// Irradiance relative to the lens, falls off with distance from the virtual apex.
+		float e = pow(s0 / w, falloff_power);
+		vec3 L = normalize(vec3(p.xy, -w));         // light direction at p
+		float c = dot(L, -d);
+		float ph = 0.75 * hg(c, phase_g) + 0.25 * hg(c, -0.15);
+		vec3 wp = cam_w + rd_w * t;
+		float nz = texture(noise_tex, wp * noise_scale + vec3(TIME * 0.02, TIME * 0.008, -TIME * 0.013)).r;
+		float n2 = texture(noise_tex, wp * noise_scale * 2.7 - vec3(TIME * 0.03, 0.0, TIME * 0.02)).r;
+		float hz = mix(1.0, clamp(0.25 + 1.6 * nz * (0.6 + 0.8 * n2), 0.0, 2.5), noise_amount);
+		vec3 g = vec3(1.0);
+		if (has_gobo) {
+			vec2 q = xy / beam_field;
+			q = vec2(ca * q.x - sa * q.y, sa * q.x + ca * q.y);
+			g = texture(gobo_tex, q * 0.5 + 0.5).rgb;
+		}
+		acc += g * (e * prof * ph * hz);
+	}
+	// Normalise so a beam's brightness doesn't depend on its lens size (s0 ~ r_lens / tan).
+	float norm = dt * (beam_lens_radius / s0) * 40.0;
+	ALBEDO = beam_color.rgb * acc * norm * beam_intensity * intensity * haze * 2.0;
+}
+"""
+
+## Billboard glare on the lens: small hot core from the side, big flare when
+## the camera looks into the beam.
+const HALO_SHADER := """
+shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded, shadows_disabled, fog_disabled;
+
+uniform float intensity = 1.0;
+instance uniform vec4 beam_color : source_color = vec4(1.0);
+instance uniform float beam_intensity = 1.0;
+instance uniform float beam_lens_radius = 0.07;
+instance uniform float beam_tan = 0.15;
+instance uniform float beam_field = 1.25;
+
+varying float v_on;
+
+void vertex() {
+	vec3 pos = MODEL_MATRIX[3].xyz;
+	vec3 axis = -normalize(MODEL_MATRIX[2].xyz);
+	vec3 cam = INV_VIEW_MATRIX[3].xyz;
+	vec3 to_cam = normalize(cam - pos);
+	float c = dot(axis, to_cam);
+	float half_field = atan(beam_tan * beam_field);
+	// 1 inside the beam, fades out over a bit more than the field angle.
+	float into = smoothstep(cos(min(half_field * 1.6 + 0.05, 1.5)), cos(half_field * 0.5), c);
+	v_on = into;
+	float facing = max(c, 0.0);
+	float size = beam_lens_radius * (1.6 + 10.0 * into) * (0.35 + 0.65 * facing);
+	// Billboard, nudged towards the camera so the head doesn't swallow it.
+	vec3 right = INV_VIEW_MATRIX[0].xyz;
+	vec3 up = INV_VIEW_MATRIX[1].xyz;
+	vec3 wv = pos + to_cam * 0.03 + (right * VERTEX.x + up * VERTEX.y) * size * 2.0;
+	POSITION = PROJECTION_MATRIX * VIEW_MATRIX * vec4(wv, 1.0);
+	COLOR.a = facing;
+}
+
+void fragment() {
+	vec2 uv = UV * 2.0 - 1.0;
+	float r = length(uv);
+	float core = exp(-r * r * 18.0);
+	float glow = exp(-r * 3.5) * (1.0 - smoothstep(0.8, 1.0, r));
+	float streak = exp(-abs(uv.y) * 40.0) * exp(-abs(uv.x) * 2.5) * v_on;
+	float facing = COLOR.a;
+	float b = beam_intensity * intensity * (core * (0.6 + 3.0 * v_on) * facing + glow * (0.08 + 0.9 * v_on) + streak * 0.5);
+	vec3 hot = mix(beam_color.rgb, vec3(1.0), 0.35 * core * v_on);
+	ALBEDO = hot * b;
+}
+"""
+
+static var _beam_shader: Shader
+static var _halo_shader: Shader
+static var _shared: ShaderMaterial
+static var _halo_mat: ShaderMaterial
+static var _cone_mesh: ArrayMesh
+static var _quad: QuadMesh
+static var _noise: NoiseTexture3D
+## Every beam material in use (shared + per-gobo copies) so globals reach all.
+static var _materials: Array[ShaderMaterial] = []
+static var _haze := 0.5
+static var _steps := 12
+
+
+static func _noise_tex() -> NoiseTexture3D:
+	if _noise == null:
+		var n := FastNoiseLite.new()
+		n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		n.frequency = 0.06
+		n.fractal_octaves = 3
+		_noise = NoiseTexture3D.new()
+		_noise.width = 64
+		_noise.height = 64
+		_noise.depth = 64
+		_noise.seamless = true
+		_noise.noise = n
+	return _noise
+
+
+static func shared_material() -> ShaderMaterial:
+	if _shared == null:
+		_beam_shader = Shader.new()
+		_beam_shader.code = BEAM_SHADER
+		_shared = _new_material()
+	return _shared
+
+
+static func _new_material() -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = _beam_shader
+	m.set_shader_parameter("noise_tex", _noise_tex())
+	m.set_shader_parameter("haze", _haze)
+	m.set_shader_parameter("steps", _steps)
+	_materials.append(m)
+	return m
+
+
+## Material for a beam: the shared one, or a private copy carrying a gobo.
+static func material_for(gobo: Texture2D, current: ShaderMaterial) -> ShaderMaterial:
+	shared_material()
+	if gobo == null:
+		if current != null and current != _shared:
+			_materials.erase(current)
+		return _shared
+	var m := current if current != null and current != _shared else _new_material()
+	m.set_shader_parameter("gobo_tex", gobo)
+	m.set_shader_parameter("has_gobo", true)
+	return m
+
+
+static func halo_material() -> ShaderMaterial:
+	if _halo_mat == null:
+		_halo_shader = Shader.new()
+		_halo_shader.code = HALO_SHADER
+		_halo_mat = ShaderMaterial.new()
+		_halo_mat.shader = _halo_shader
+	return _halo_mat
+
+
+static func _mesh() -> ArrayMesh:
+	if _cone_mesh == null:
+		# Closed unit cone: lens cap at z = 0 (radius placeholder 0 -> shaped in the
+		# vertex shader via xy = direction), wall, far cap at z = -1.
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var sides := 32
+		var rings := 1  # the wall is linear in z: one ring is exact
+		for r in rings:
+			var z0 := float(r) / rings
+			var z1 := float(r + 1) / rings
+			for i in sides:
+				var c0 := Vector2(cos(TAU * i / sides), sin(TAU * i / sides))
+				var c1 := Vector2(cos(TAU * (i + 1) / sides), sin(TAU * (i + 1) / sides))
+				var p00 := Vector3(c0.x, c0.y, -z0)
+				var p01 := Vector3(c1.x, c1.y, -z0)
+				var p10 := Vector3(c0.x, c0.y, -z1)
+				var p11 := Vector3(c1.x, c1.y, -z1)
+				for v in [p00, p01, p10, p01, p11, p10]:
+					st.add_vertex(v)
+		for i in sides:
+			var c0 := Vector2(cos(TAU * i / sides), sin(TAU * i / sides))
+			var c1 := Vector2(cos(TAU * (i + 1) / sides), sin(TAU * (i + 1) / sides))
+			# Caps (winding doesn't matter much: the shader works from back faces and
+			# is closed either way; keep both caps facing out).
+			for v in [Vector3(0, 0, 0), Vector3(c0.x, c0.y, 0), Vector3(c1.x, c1.y, 0)]:
+				st.add_vertex(v)
+			for v in [Vector3(0, 0, -1), Vector3(c1.x, c1.y, -1), Vector3(c0.x, c0.y, -1)]:
+				st.add_vertex(v)
+		st.generate_normals()
+		_cone_mesh = st.commit()
+	return _cone_mesh
+
+
+## A beam volume, apex at the node origin, beam along -Z (like SpotLight3D).
+static func make_beam(beam_angle_deg: float, field_angle_deg: float, lens_radius: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = "BeamVolume"
+	mi.mesh = _mesh()
+	mi.material_override = shared_material()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	mi.set_instance_shader_parameter("beam_lens_radius", lens_radius)
+	shape(mi, beam_angle_deg, field_angle_deg, 10.0)
+	return mi
+
+
+## New zoom / throw. Angles are full angles in degrees.
+static func shape(mi: MeshInstance3D, beam_angle_deg: float, field_angle_deg: float, length: float) -> void:
+	var tb := tan(deg_to_rad(clampf(beam_angle_deg, 0.5, 120.0) * 0.5))
+	var tf := tan(deg_to_rad(clampf(maxf(field_angle_deg, beam_angle_deg), 0.5, 140.0) * 0.5))
+	var field := clampf(tf / tb, 1.04, 1.9)
+	var lens: float = mi.get_instance_shader_parameter("beam_lens_radius") if mi.get_instance_shader_parameter("beam_lens_radius") != null else 0.07
+	mi.set_instance_shader_parameter("beam_tan", tb)
+	mi.set_instance_shader_parameter("beam_field", field)
+	mi.set_instance_shader_parameter("beam_length", length)
+	var r := (lens + tb * length) * field * 1.1
+	mi.custom_aabb = AABB(Vector3(-r, -r, -length - 0.1), Vector3(2.0 * r, 2.0 * r, length + 0.2))
+
+
+static func make_halo(lens_radius: float) -> MeshInstance3D:
+	if _quad == null:
+		_quad = QuadMesh.new()
+		_quad.size = Vector2(1, 1)
+	var mi := MeshInstance3D.new()
+	mi.name = "LensHalo"
+	mi.mesh = _quad
+	mi.material_override = halo_material()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	mi.custom_aabb = AABB(Vector3(-1, -1, -1), Vector3(2, 2, 2))
+	mi.set_instance_shader_parameter("beam_lens_radius", lens_radius)
+	return mi
+
+
+static func set_haze(amount: float) -> void:
+	_haze = amount
+	for m in _materials:
+		m.set_shader_parameter("haze", amount)
+
+
+static func set_steps(n: int) -> void:
+	_steps = n
+	for m in _materials:
+		m.set_shader_parameter("steps", n)

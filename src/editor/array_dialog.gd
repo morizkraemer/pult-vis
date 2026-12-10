@@ -9,6 +9,7 @@ var _uids: Array = []
 var _pattern := "line"
 var _vals := {"copies": 2, "sx": 2.0, "sy": 0.0, "sz": 0.0, "rot": 0.0, "cols": 3, "rows": 2, "radius": 3.0, "arc": 360.0}
 var _preview: Array = []
+var _undo_mark := -1
 var _fields: VBoxContainer
 var _title: Label
 var _info: Label
@@ -117,9 +118,17 @@ func _build_fields() -> void:
 
 
 func _undo_preview() -> void:
-	if not _preview.is_empty():
+	if _preview.is_empty():
+		return
+	# Undo only when the preview is still the newest step; after another edit
+	# (or the user's own Ctrl+Z) an undo would take back the wrong thing.
+	var alive: Array = _preview.filter(func(u): return not ed.rig.get_item(u).is_empty())
+	if alive.size() == _preview.size() and ed.rig._undo.size() == _undo_mark:
 		ed.rig.undo()
-		_preview.clear()
+		ed.rig._redo.clear()
+	elif not alive.is_empty():
+		ed.rig.remove(alive)
+	_preview.clear()
 
 
 func _update() -> void:
@@ -129,7 +138,12 @@ func _update() -> void:
 	var opts := {"pattern": _pattern, "copies": int(_vals.copies), "step": Vector3(_vals.sx, _vals.sy, _vals.sz),
 		"rot_step": Vector3(0, _vals.rot, 0), "cols": int(_vals.cols), "rows": int(_vals.rows),
 		"radius": _vals.radius, "arc_deg": _vals.arc}
+	_uids = _uids.filter(func(u): return not ed.rig.get_item(u).is_empty())
+	if _uids.is_empty():
+		hide()
+		return
 	_preview = ed.rig.array_items(_uids, opts)
+	_undo_mark = ed.rig._undo.size()
 	var fx: Array = _preview.filter(func(u): return ed.rig.get_item(u).kind == "fixture")
 	var txt := "Makes %d copies." % _preview.size()
 	if fx.size() > 0:

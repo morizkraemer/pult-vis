@@ -64,5 +64,55 @@ func _initialize() -> void:
 	var errs := r2.import_patch_json(txt, func(k): return {"path": "/x/mh1.gdtf", "type": "MH1", "modes": PackedStringArray(["17ch"]), "channels": func(_m): return 17} if k == "mh1" else {})
 	check(errs.is_empty() and r2.items.size() == 2, "import")
 	check(r2.fixtures()[0].mode == "17ch" and r2.fixtures()[0].universe == 2, "import fields")
+	_truss_tests()
 	print("rig tests: %d checks, %d failed" % [_n, _fails])
 	quit(1 if _fails > 0 else 0)
+
+
+func _truss_tests() -> void:
+	var r := Rig.new()
+	var t := r.add({"kind": "truss", "style": "nope", "length": 4.0, "pos": [0, 6.145, 0]})
+	check(r.get_item(t).style == "F34" and r.get_item(t).piece == "straight", "truss defaults")
+	check(not r.get_item(t).has("size"), "truss has no size")
+	var tw := r.add({"kind": "truss", "style": "F33", "piece": "tower", "length": 3.5, "pos": [5, 0, 0]})
+	var c := r.add({"kind": "truss", "style": "F44", "piece": "corner", "pos": [3, 6, 0]})
+	check(Truss.hang_lines(r.get_item(tw)).is_empty() and Truss.hang_lines(r.get_item(c)).is_empty(), "towers/corners: no hang lines")
+	var lines := Truss.hang_lines(r.get_item(t))
+	check(lines.size() == 2, "F34 has two bottom chords: %d" % lines.size())
+	# bottom chord underside: 6.145 - 0.145 = 6.0
+	check(absf(lines[0][0].y - 6.0) < 0.002, "F34 hang height %.3f" % lines[0][0].y)
+	var ladder := r.add({"kind": "truss", "style": "F32", "length": 2.0, "pos": [0, 8, 3]})
+	check(Truss.hang_lines(r.get_item(ladder)).size() == 1, "ladder has one bottom chord")
+	r.update(ladder, {"rot": [0, 0, 90]})
+	check(Truss.hang_lines(r.get_item(ladder)).is_empty(), "vertical truss: no hang line")
+	# meshes build and are cached per style/piece/length
+	for it in r.trusses():
+		var m := Truss.mesh_for(it)
+		check(m != null and m.get_surface_count() == 1, "truss mesh %s %s" % [it.style, it.piece])
+	check(Truss.mesh_for(r.get_item(t)) == Truss.mesh_for(r.get_item(t).duplicate()), "truss mesh cached")
+	# hang: nearest chord, and onto a truss with even spread
+	var f1 := r.add_fixture("/x/a.gdtf", "A", "m", 10, Vector3(-1.2, 2, 0.4))
+	var f2 := r.add_fixture("/x/a.gdtf", "A", "m", 10, Vector3(1.0, 3, 0.3))
+	var f3 := r.add_fixture("/x/a.gdtf", "A", "m", 10, Vector3(0.1, 1, 0.5))
+	var moved := r.hang_on_truss([f1, f2, f3, t], 0, {f1: 0.2})
+	check(moved == 3, "hang nearest moved %d" % moved)
+	var p1: Array = r.get_item(f1).pos
+	check(absf(p1[1] - 5.8) < 0.002 and absf(p1[0] + 1.2) < 0.002 and p1[2] > 0.0, "hang nearest keeps x, front chord, clamp offset %s" % [p1])
+	var undo_ok := r.can_undo()
+	r.undo()
+	check(undo_ok and is_equal_approx(r.get_item(f1).pos[1], 2.0), "hang is one undo step")
+	r.hang_on_truss([f1, f2, f3], t)
+	var xs: Array = [r.get_item(f1).pos[0], r.get_item(f3).pos[0], r.get_item(f2).pos[0]]
+	check(absf(xs[0] + 4.0 / 3.0) < 0.01 and absf(xs[1]) < 0.01 and absf(xs[2] - 4.0 / 3.0) < 0.01, "even spread in order %s" % [xs])
+	# save / load keeps truss fields
+	var f := OS.get_cache_dir().path_join("pultvis_truss.pultvis")
+	check(r.save(f) == OK, "truss save")
+	var r2 := Rig.new()
+	check(r2.load_file(f) == OK, "truss load")
+	var tr2: Array = r2.trusses()
+	check(tr2.size() == 4, "truss round trip count")
+	var tower2: Dictionary = tr2.filter(func(x): return x.piece == "tower")[0]
+	check(tower2.style == "F33" and is_equal_approx(tower2.length, 3.5), "truss round trip fields")
+	# patch.json objects can be trusses
+	r2.import_patch_json('{"objects":[{"type":"truss","style":"F32","length":2.5,"pos":[0,5,0]}]}', func(_k): return {})
+	check(r2.trusses().size() == 1 and r2.trusses()[0].style == "F32" and r2.trusses()[0].length == 2.5, "patch.json truss")

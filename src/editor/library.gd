@@ -164,7 +164,14 @@ func _rebuild_list() -> void:
 	if _tab == "objects":
 		for o in [["plane", "Plane", "floor, wall or screen"], ["box", "Box", "riser, deck, set piece"], ["haze", "Haze box", "haze only inside it"]]:
 			_list.add_child(_row(o[1], o[2], {"kind": o[0]}, false))
-		var later := UI.label("Trusses, decks and models later.", UI.DIM, 12)
+		_list.add_child(UI.caps("Truss"))
+		for t in [["F34", "straight", 3.0], ["F34", "straight", 2.0], ["F34", "straight", 1.0], ["F34", "straight", 0.5],
+				["F44", "straight", 3.0], ["F33", "straight", 3.0], ["F32", "straight", 3.0],
+				["F34", "corner", 0.0], ["F44", "corner", 0.0], ["F34", "tower", 4.0]]:
+			var d := {"kind": "truss", "style": t[0], "piece": t[1], "length": t[2]}
+			_list.add_child(_row(truss_label(d), String(Truss.STYLES[t[0]].label).get_slice("(", 1).trim_suffix(")"), d, false))
+		var later := UI.label("Decks and models later. Select fixtures + a truss, then Hang.", UI.DIM, 12)
+		later.autowrap_mode = TextServer.AUTOWRAP_WORD
 		_list.add_child(later)
 		return
 	var used := {}
@@ -199,6 +206,10 @@ func _pick(data: Dictionary) -> void:
 
 
 func _pending(data: Dictionary) -> Dictionary:
+	if data.kind == "truss":
+		var d: Dictionary = data.duplicate()
+		d.label = truss_label(data)
+		return d
 	if data.kind != "fixture":
 		return {"kind": data.kind, "label": {"plane": "Plane", "box": "Box", "haze": "Haze box"}[data.kind]}
 	var t := RigScene.gdtf_type(data.path)
@@ -211,6 +222,19 @@ func _pending(data: Dictionary) -> Dictionary:
 	return {"kind": "fixture", "gdtf": data.path, "type": t.name if t else data.name, "mode": mode,
 		"channels": t.channel_count(mode) if t else 1, "qty": n, "first_id": int(_first_id.value),
 		"label": "%s%s" % [("%d × " % n) if n > 1 else "", data.name]}
+
+
+static func truss_label(d: Dictionary) -> String:
+	match String(d.get("piece", "straight")):
+		"corner":
+			return "%s corner block" % d.style
+		"tower":
+			return "%s tower %s m" % [d.style, _m(float(d.length))]
+	return "%s truss %s m" % [d.style, _m(float(d.length))]
+
+
+static func _m(v: float) -> String:
+	return ("%.0f" % v) if is_equal_approx(v, roundf(v)) else ("%.2f" % v).rstrip("0")
 
 
 func _open_import() -> void:

@@ -68,6 +68,7 @@ func _ready() -> void:
 	holder.add_child(scene)
 	rig.changed.connect(_on_rig_changed)
 	_load_settings()
+	_apply_ui_scale()
 
 	var root := UI.vbox(0)
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -583,6 +584,37 @@ func set_quality(q: String) -> void:
 		p.refresh()
 
 
+func _px_factor() -> float:
+	return get_window().content_scale_factor if is_inside_tree() else 1.0
+
+
+## UI size: the screen's own scale (2 on Retina) times the user's choice
+## (Cmd/Ctrl + and -, Cmd/Ctrl 0 resets). Stored in the app settings.
+var dpi_scale := 1.0
+
+func _apply_ui_scale() -> void:
+	var screen := DisplayServer.window_get_current_screen()
+	dpi_scale = maxf(1.0, DisplayServer.screen_get_scale(screen))
+	if OS.get_name() != "macOS":
+		# Windows/Linux report 1; guess from DPI (a 14" 1080p touchscreen is ~160).
+		dpi_scale = maxf(1.0, snappedf(DisplayServer.screen_get_dpi(screen) / 110.0, 0.25))
+	if OS.get_environment("PULTVIS_DPI_SCALE") != "":
+		dpi_scale = float(OS.get_environment("PULTVIS_DPI_SCALE"))
+	var user := clampf(float(_settings.get("ui_scale", 1.0)), 0.5, 3.0)
+	var w := get_window()
+	w.content_scale_factor = dpi_scale * user
+	for pane in find_children("*", "", true, false):
+		if pane.has_method("refresh_quality"):
+			pane.refresh_quality()
+
+
+func _step_ui_scale(delta: float) -> void:
+	var v := 1.0 if delta == 0.0 else clampf(float(_settings.get("ui_scale", 1.0)) + delta, 0.5, 3.0)
+	_settings.ui_scale = snappedf(v, 0.05)
+	_save_settings()
+	_apply_ui_scale()
+
+
 ## Rendering settings of a view for the current quality. Solid/ortho views are
 ## always cheap: no shadows, native resolution, FXAA.
 func apply_viewport_quality(sv: SubViewport, rendered: bool) -> void:
@@ -591,12 +623,13 @@ func apply_viewport_quality(sv: SubViewport, rendered: bool) -> void:
 	sv.use_taa = false
 	if not rendered:
 		sv.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-		sv.scaling_3d_scale = 1.0
+		sv.scaling_3d_scale = minf(2.0, _px_factor())
 		sv.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 		sv.positional_shadow_atlas_size = 0
 		return
 	sv.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if q == "low" else Viewport.SCALING_3D_MODE_BILINEAR
-	sv.scaling_3d_scale = 0.75 if q == "low" else 1.0
+	# Rendered views: low 0.75 (FSR), medium native UI units, high real pixels.
+	sv.scaling_3d_scale = {"low": 0.75, "medium": 1.0, "high": minf(2.0, _px_factor())}[q]
 	sv.screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA if q == "high" else Viewport.SCREEN_SPACE_AA_FXAA
 	sv.positional_shadow_atlas_size = {"low": 1024, "medium": 2048, "high": 4096}[q]
 	sv.positional_shadow_atlas_quad_0 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_4
@@ -922,7 +955,13 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if k == null or not k.pressed or k.echo:
 		return
 	var cmd := k.ctrl_pressed or k.meta_pressed
-	if cmd and k.keycode == KEY_Z:
+	if cmd and k.keycode in [KEY_EQUAL, KEY_PLUS, KEY_KP_ADD]:
+		_step_ui_scale(0.1)
+	elif cmd and k.keycode in [KEY_MINUS, KEY_KP_SUBTRACT]:
+		_step_ui_scale(-0.1)
+	elif cmd and k.keycode in [KEY_0, KEY_KP_0]:
+		_step_ui_scale(0.0)
+	elif cmd and k.keycode == KEY_Z:
 		rig.redo() if k.shift_pressed else rig.undo()
 	elif cmd and k.keycode == KEY_Y:
 		rig.redo()

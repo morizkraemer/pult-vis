@@ -155,6 +155,11 @@ func set_rendered(on: bool) -> void:
 	overlay.queue_redraw() if overlay else null
 
 
+func refresh_quality() -> void:
+	if is_inside_tree():
+		ed.apply_viewport_quality(sv, rendered and view == "Perspective")
+
+
 func refresh() -> void:
 	header.visible = not ed.live
 	set_rendered(rendered)

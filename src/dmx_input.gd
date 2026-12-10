@@ -146,7 +146,9 @@ func _update_sockets(force: bool) -> void:
 func _open(port: int, label: String) -> PacketPeerUDP:
 	var sock := PacketPeerUDP.new()
 	# Bind IPv4 any; both protocols are IPv4 in practice.
-	var err := sock.bind(port, "0.0.0.0", 65536)
+	# 4 MB: a slow render frame (or a console sending many universes) can
+	# queue hundreds of packets between two polls; 64 KB overflowed.
+	var err := sock.bind(port, "0.0.0.0", 1 << 22)
 	if err != OK:
 		var msg := "%s: cannot bind UDP %d (%s) - port in use?" % [label, port, error_string(err)]
 		if label == "Art-Net":

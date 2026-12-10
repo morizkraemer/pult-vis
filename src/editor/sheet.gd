@@ -75,11 +75,17 @@ func rebuild() -> void:
 
 func _edited() -> void:
 	var row := _tree.get_edited()
+	if row == null:
+		return
 	var col := _tree.get_edited_column()
-	var uid: int = row.get_metadata(0)
+	# Apply after the Tree's own signal: the change rebuilds (clears) the tree.
+	apply_cell.call_deferred(int(row.get_metadata(0)), String(COLS[col][1]), row.get_text(col).strip_edges())
+
+
+func apply_cell(uid: int, k: String, t: String) -> void:
 	var it: Dictionary = ed.rig.get_item(uid)
-	var k: String = COLS[col][1]
-	var t := row.get_text(col).strip_edges()
+	if it.is_empty():
+		return
 	match k:
 		"name":
 			ed.rig.update(uid, {"name": t})
@@ -96,4 +102,5 @@ func _edited() -> void:
 				var r: Array = it.rot.duplicate()
 				r[["rx", "ry", "rz"].find(k)] = float(t)
 				ed.rig.update(uid, {"rot": r})
-	rebuild.call_deferred()
+	if visible:
+		rebuild()

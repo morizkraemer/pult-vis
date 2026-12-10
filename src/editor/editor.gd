@@ -35,6 +35,7 @@ var _tool_btns := {}
 var _layout_btns := {}
 var _library: LibraryPopover
 var _array: ArrayDialog
+var _arrange: ArrangeDialog
 var _sheet: PatchSheet
 var _live_bar: Control
 var _live_hud: Label
@@ -98,6 +99,8 @@ func _ready() -> void:
 	add_child(_library)
 	_array = ArrayDialog.new(self)
 	add_child(_array)
+	_arrange = ArrangeDialog.new(self)
+	add_child(_arrange)
 	_sheet = PatchSheet.new(self)
 	add_child(_sheet)
 	_build_live_overlay()
@@ -424,7 +427,7 @@ func _rebuild_selection_panel() -> void:
 	var acts := GridContainer.new()
 	acts.columns = 4
 	acts.add_theme_constant_override("h_separation", 6)
-	for a in [["Dup ⌘D", duplicate_selection], ["Array…", func(): open_array()], ["Align", align_selection], ["Spread", spread_selection]]:
+	for a in [["Dup ⌘D", duplicate_selection], ["Array…", func(): open_array()], ["Arrange…", func(): open_arrange()], ["Snap…", func(): open_arrange("snap")]]:
 		var b := UI.button(a[0], a[1])
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		acts.add_child(b)
@@ -466,9 +469,9 @@ func _rebuild_selection_panel() -> void:
 	g.add_theme_constant_override("v_separation", 6)
 	var cols := [UI.RED, UI.GREEN, UI.BLUE]
 	for i in 3:
-		g.add_child(UI.num_field("XYZ"[i], _common(items, "pos", i), func(v): _set_component(items, "pos", i, v), cols[i]))
+		g.add_child(ArrangeDialog.expr_field("XYZ"[i], _common(items, "pos", i), func(t): _set_expr(items, "pos", i, t), cols[i]))
 	for i in 3:
-		g.add_child(UI.num_field("R" + "xyz"[i], _common(items, "rot", i), func(v): _set_component(items, "rot", i, v), UI.DIM, "%.0f"))
+		g.add_child(ArrangeDialog.expr_field("R" + "xyz"[i], _common(items, "rot", i), func(t): _set_expr(items, "rot", i, t), UI.DIM, "%.0f"))
 	_sel_box.add_child(g)
 	if fx.size() > 0:
 		var cur := ""
@@ -551,6 +554,23 @@ func _set_component(items: Array, key: String, i: int, v: float) -> void:
 		a[i] = v
 		rig.update(it.uid, {key: a})
 	rig.end()
+
+
+## Placement field text for a multi-selection: plain value, +d, *k or a..b
+## (spread in ID order, see Arrange.eval_expr).
+func _set_expr(items: Array, key: String, i: int, text: String) -> void:
+	var its := Arrange.order(items, 0, "id")
+	rig.begin()
+	for k in its.size():
+		var cur: Dictionary = rig.get_item(its[k].uid)
+		var a: Array = cur[key].duplicate()
+		var v = Arrange.eval_expr(text, float(a[i]), k, its.size())
+		if v == null:
+			continue
+		a[i] = v
+		rig.update(its[k].uid, {key: a})
+	rig.end()
+	_sel_dirty = true
 
 
 func _patch_all(fx: Array, fields: Dictionary, readdress := false) -> void:
@@ -760,38 +780,28 @@ func delete_selection() -> void:
 
 
 func open_array() -> void:
+	if _arrange.visible:
+		_arrange.cancel()
 	_array.open(selection)
 	_place_overlays()
 
 
-## Same height and depth as the first selected (lines fixtures up on a bar).
+func open_arrange(mode := "") -> void:
+	if selection.is_empty():
+		return
+	if _array.visible:
+		_array.cancel()
+	_arrange.open(selection, mode)
+	_place_overlays()
+
+
+## Kept for old callers: open Arrange on Align / Distribute.
 func align_selection() -> void:
-	if selection.size() < 2:
-		return
-	var first: Dictionary = rig.get_item(selection[0])
-	rig.begin()
-	for uid in selection.slice(1):
-		var p: Array = rig.get_item(uid).pos.duplicate()
-		p[1] = first.pos[1]
-		p[2] = first.pos[2]
-		rig.update(uid, {"pos": p})
-	rig.end()
+	open_arrange("align")
 
 
-## Even spacing along X between the outermost two (by ID order for fixtures).
 func spread_selection() -> void:
-	if selection.size() < 3:
-		return
-	var items: Array = selection.map(func(u): return rig.get_item(u))
-	items.sort_custom(func(a, b): return a.pos[0] < b.pos[0])
-	var x0: float = items[0].pos[0]
-	var x1: float = items[-1].pos[0]
-	rig.begin()
-	for i in items.size():
-		var p: Array = items[i].pos.duplicate()
-		p[0] = lerpf(x0, x1, float(i) / (items.size() - 1))
-		rig.update(items[i].uid, {"pos": p})
-	rig.end()
+	open_arrange("distribute")
 
 
 # ---------------------------------------------------------------- live mode
@@ -1026,6 +1036,9 @@ func _place_overlays() -> void:
 	_library.size = Vector2(340, 0)
 	_array.reset_size()
 	_array.position = (size - _array.size) * 0.5
+	if _arrange:
+		_arrange.reset_size()
+		_arrange.position = Vector2(size.x - _arrange.size.x - 24, _top.size.y + 24)
 	_sheet.position = Vector2(0, top_h)
 	_sheet.size = Vector2(size.x, size.y - top_h)
 
@@ -1108,6 +1121,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			cancel_pending()
 		elif _array.visible:
 			_array.cancel()
+		elif _arrange.visible:
+			_arrange.cancel()
 		else:
 			_library.visible = false
 			select([])
@@ -1119,6 +1134,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		set_tool("rotate")
 	elif k.keycode == KEY_R:
 		set_tool("scale")
+	elif k.keycode == KEY_A and not cmd:
+		open_arrange()
 	elif k.keycode == KEY_L:
 		set_live(not live)
 	else:

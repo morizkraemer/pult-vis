@@ -119,3 +119,46 @@ func _frame() -> void:
 			var r2 := Rig.new()
 			print("load ", r2.load_file(f), " items ", r2.items.size())
 		"wait": wait = 60
+		"messy":
+			# 8 MH1s dropped untidily plus a truss-like box to hang them under.
+			var t = RigScene.gdtf_type("res://fixtures/Martin@Rush_MH_1_Profile_Plus.gdtf")
+			var m: String = t.mode_names()[0]
+			ed.rig.begin()
+			var made: Array = []
+			for i in 8:
+				var p := Vector3(-3 + i * 0.7 + randf() * 0.6, 4.6 + randf() * 0.8, 1.6 + randf() * 0.8)
+				made.append(ed.rig.add_fixture("res://fixtures/Martin@Rush_MH_1_Profile_Plus.gdtf", "MH1", m, t.channel_count(m), p, {"id": 201 + i}))
+			ed.rig.add({"kind": "box", "name": "Truss", "pos": [0, 6.2, 2], "size": [12, 0.3, 0.3], "rot": [0, 0, 0]})
+			ed.rig.end()
+			ed.select(made)
+		"arrdist":
+			ed.open_arrange("distribute")
+			ed._arrange._set_val("width", 10.0)
+			ed._arrange._set_val("mid", 0.0)
+		"arralignz":
+			ed._arrange._apply()
+			ed.open_arrange("align")
+			ed._arrange._axis = 2
+			ed._arrange._v.align = "value"
+			ed._arrange._v.value = 2.0
+			ed._arrange._build_fields()
+			ed._arrange._update()
+		"arrsnap":
+			ed._arrange._apply()
+			ed.open_arrange("snap")
+		"arrapply":
+			ed._arrange._apply()
+			print("after arrange: ", ed.selection.map(func(u): var p = ed.rig.get_item(u).pos; return "%.2f,%.2f,%.2f" % [p[0], p[1], p[2]]))
+		"arrcircle":
+			ed.open_arrange("circle")
+		"arrmirror":
+			ed.open_arrange("mirror")
+			ed._arrange._v.copy = true
+			ed._arrange._update()
+		"arrcancel": ed._arrange.cancel()
+		"undo1": ed.rig.undo()
+		"shotdist": shot("align-distribute")
+		"shotsnap": shot("align-snap")
+		"shotcircle": shot("align-circle")
+		"shotmirror": shot("align-mirror-copy")
+		"shotsel": shot("align-selection-panel")

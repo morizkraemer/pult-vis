@@ -586,8 +586,47 @@ func _slot_gobo(w: Dictionary) -> Texture2D:
 		im.convert(Image.FORMAT_RGBA8)
 		# Many gobo images are black on transparent/white: use luminance x alpha.
 		tex = ImageTexture.create_from_image(im)
+	else:
+		var nm := String(slots[i - 1].get("name", "")).to_lower()
+		if not ("open" in nm) and nm != "":
+			# The GDTF names a gobo but ships no picture (MH1: Martin doesn't
+			# publish them). Draw a stand-in pattern per slot so slots differ.
+			tex = ImageTexture.create_from_image(placeholder_gobo(hash(key)))
 	_gobo_cache[key] = tex
 	return tex
+
+
+## A stand-in gobo: white pattern on black, inside a round aperture.
+static func placeholder_gobo(seed_: int) -> Image:
+	const N := 128
+	var img := Image.create(N, N, false, Image.FORMAT_RGBA8)
+	var kind := absi(seed_) % 6
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_
+	var k := rng.randi_range(3, 8)
+	var noise := FastNoiseLite.new()
+	noise.seed = seed_
+	noise.frequency = 0.06
+	for y in N:
+		for x in N:
+			var p := Vector2(x, y) / (N - 1) * 2.0 - Vector2.ONE
+			var r := p.length()
+			var a := atan2(p.y, p.x)
+			var on := false
+			match kind:
+				0: on = sin(a * k) > 0.2                                # spokes
+				1: on = fmod(r * k * 1.5, 1.0) < 0.45                   # rings
+				2:                                                     # dot ring
+					for j in k:
+						var c := Vector2(cos(TAU * j / k), sin(TAU * j / k)) * 0.55
+						on = on or p.distance_to(c) < 0.18
+				3: on = noise.get_noise_2d(x, y) > 0.05                 # breakup
+				4: on = absf(fmod(p.x * k + 10.0, 2.0) - 1.0) < 0.45    # bars
+				5: on = r < 0.35 or (r > 0.55 and r < 0.75 and sin(a * k) > 0.0)
+			var edge := clampf((0.97 - r) * 30.0, 0.0, 1.0)
+			var v := (1.0 if on else 0.0) * edge
+			img.set_pixel(x, y, Color(v, v, v, 1.0))
+	return img
 
 
 func _set_beam(b: Dictionary, col_lin: Color, intensity: float, angle: float, gobo: Texture2D) -> void:

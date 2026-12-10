@@ -33,7 +33,7 @@ func _go() -> void:
 		_t_startup, _t_undo_every_edit, _t_update_noop, _t_pick_all_views, _t_gizmo_views,
 		_t_mode_change, _t_dmx_16bit_pan, _t_strobe_and_wheel, _t_save_load_gdtf,
 		_t_array_dialog_safety, _t_live_keys, _t_sheet_edit, _t_ui_scale, _t_gdtf_files,
-		_t_scale_rotated_box, _t_alt_drag_one_step, _t_geometry_refs, _t_title_and_quit,
+		_t_scale_rotated_box, _t_alt_drag_one_step, _t_geometry_refs, _t_title_and_quit, _t_drag_on_floor,
 	]
 	_run()
 
@@ -507,3 +507,22 @@ func _t_title_and_quit() -> void:
 	check(ed._quit_dlg != null and ed._quit_dlg.visible, "closing with changes asks to save")
 	ed._quit_dlg.hide()
 	ed.rig.undo()
+
+
+func _t_drag_on_floor() -> void:
+	var persp = ed.panes[1]
+	ed.set_layout(4)
+	ed.set_tool("move")
+	ed.select([])
+	var plane: Dictionary = ed.rig.objects().filter(func(it): return it.kind == "plane")[0]
+	var p: Vector2 = persp.cam.unproject_position(Vector3(4, 0, 6))
+	check(persp.pick(p) == plane.uid, "perspective click lands on the floor")
+	var yaw: float = persp.orbit._yaw
+	var n: int = ed.rig._undo.size()
+	_drag(persp, p, p + Vector2(120, 0))
+	check(ed.rig.get_item(plane.uid).pos == plane.pos and ed.rig._undo.size() == n, "dragging on the floor does not move it")
+	check(absf(persp.orbit._yaw - yaw) > 0.01, "dragging on the floor orbits")
+	_mouse(persp, p, true)
+	_mouse(persp, p, false)
+	check(ed.selection == [plane.uid], "a click on the floor selects it")
+	ed.select([])

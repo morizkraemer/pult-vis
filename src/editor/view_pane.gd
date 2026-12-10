@@ -349,7 +349,7 @@ func _draw_overlay() -> void:
 			o.draw_rect(r, col, false, 2.0 if sel else 1.0)
 			o.draw_string(get_theme_default_font(), r.position + Vector2(r.size.x + 4, 11), str(it.id), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col)
 	# Box select.
-	if _mode == "box":
+	if _mode == "box" or (_mode == "box_or_pick" and _last_pos.distance_to(_press_pos) >= 4.0):
 		var r := Rect2(_press_pos, _last_pos - _press_pos).abs()
 		o.draw_rect(r, Color(UI.YELLOW, 0.08))
 		o.draw_rect(r, UI.YELLOW, false, 1.0)
@@ -464,6 +464,13 @@ func _mouse_button(e: InputEventMouseButton) -> void:
 				ed.toggle_select(_press_uid)
 				_mode = ""
 				return
+			# Floors and haze boxes fill most of the view: dragging on one that is
+			# not selected yet orbits / box-selects like empty space (it used to
+			# drag the floor away). A click still selects it.
+			var kind: String = ed.rig.get_item(_press_uid).get("kind", "")
+			if kind in ["plane", "haze"] and not (_press_uid in ed.selection):
+				_mode = "orbit_or_pick" if view == "Perspective" else "box_or_pick"
+				return
 			if not (_press_uid in ed.selection):
 				ed.select([_press_uid])
 			# Dragging a selected item moves it (Alt = copy first); a click just selects.
@@ -479,6 +486,13 @@ func _mouse_button(e: InputEventMouseButton) -> void:
 			"orbit_or_clear":
 				if e.position.distance_to(_press_pos) < 4.0:
 					ed.select([])
+			"orbit_or_pick":
+				ed.select([_press_uid])
+			"box_or_pick":
+				if e.position.distance_to(_press_pos) < 4.0:
+					ed.select([_press_uid])
+				else:
+					_finish_box(e.shift_pressed or e.ctrl_pressed)
 			"box":
 				_finish_box(e.shift_pressed or e.ctrl_pressed)
 			"move_axis", "rotate_axis", "scale_axis", "move_free":
@@ -497,12 +511,12 @@ func _mouse_motion(e: InputEventMouseMotion) -> void:
 	match _mode:
 		"pan":
 			_pan_px(d)
-		"orbit", "orbit_or_clear":
-			if _mode == "orbit_or_clear" and e.position.distance_to(_press_pos) < 4.0:
+		"orbit", "orbit_or_clear", "orbit_or_pick":
+			if _mode != "orbit" and e.position.distance_to(_press_pos) < 4.0:
 				return
 			_mode = "orbit"
 			orbit._orbit(d * orbit.orbit_speed)
-		"box":
+		"box", "box_or_pick":
 			overlay.queue_redraw()
 		"maybe_free":
 			if e.position.distance_to(_press_pos) > 5.0:

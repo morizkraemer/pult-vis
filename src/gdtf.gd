@@ -258,7 +258,11 @@ func _resolve_refs(g: Dictionary, refs: Dictionary) -> Dictionary:
 			# The copy sits at the reference's position.
 			inst.transform = Transform3D.IDENTITY
 			inst.name = g.ref
-			out.model = g.model if g.model != "" else tmpl.model
+			# The reference's Model overrides the template's; draw it once, on
+			# the copy (so a Beam template keeps its lens instead of a primitive).
+			if g.model != "":
+				inst.model = g.model
+			out.model = ""
 			out.children.append(_resolve_refs(inst, refs))
 	for c in g.children:
 		out.children.append(_resolve_refs(c, refs))

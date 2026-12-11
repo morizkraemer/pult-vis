@@ -52,6 +52,9 @@ var test_vals := {}      # uid -> TestLight params set from the panel (not saved
 
 func _ready() -> void:
 	theme = UI.make_theme()
+	# Click a field = its whole text is selected, so typing replaces it
+	# (Moriz, 11 Dec). Every LineEdit, also inside SpinBoxes and dialogs.
+	get_viewport().gui_focus_changed.connect(_on_gui_focus)
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var bg := ColorRect.new()
 	bg.color = UI.BG
@@ -1270,3 +1273,28 @@ func _common_num(items: Array, key: String):
 		if absf(float(it.get(key, 0.0)) - v) > 0.001:
 			return null
 	return v
+
+
+# ---------------------------------------------------------------- fields
+var _select_on_release: LineEdit = null
+
+
+func _on_gui_focus(c: Control) -> void:
+	var e := c as LineEdit
+	if e == null or not e.editable:
+		return
+	e.select_all()
+	# A click's release (or a little trackpad drag) can move the caret again:
+	# select once more when the button comes up.
+	_select_on_release = e
+
+
+func _input(event: InputEvent) -> void:
+	var mb := event as InputEventMouseButton
+	if mb and not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and _select_on_release != null:
+		var e := _select_on_release
+		_select_on_release = null
+		if is_instance_valid(e) and e.has_focus():
+			e.select_all.call_deferred()
+	elif event is InputEventKey and _select_on_release != null:
+		_select_on_release = null

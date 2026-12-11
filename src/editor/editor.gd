@@ -463,6 +463,7 @@ func _rebuild_selection_panel() -> void:
 		_sel_box.add_child(row)
 		if fx.size() > 1:
 			_sel_box.add_child(UI.label("Addr sets the first; the others follow (+channels).", UI.DIM, 11))
+		_optics_row(fx)
 
 	_sel_box.add_child(UI.caps("Placement"))
 	var g := GridContainer.new()
@@ -1233,3 +1234,39 @@ func _test_light_section(fx: Array) -> void:
 			_update_status())
 		hr.add_child(s)
 		_sel_box.add_child(hr)
+
+
+# ---------------------------------------------------------------- optics
+## Beam/field angle per fixture (0 = the GDTF's). Fixes wrong GDTFs.
+func _optics_row(fx: Array) -> void:
+	var n = scene.node_for(fx[0].uid)
+	if not (n is VisFixture) or (n as VisFixture)._beams.is_empty():
+		return
+	var b0: Dictionary = (n as VisFixture)._beams[0]
+	var gdtf_beam: float = b0.gdtf_angle
+	var gdtf_field: float = b0.gdtf_angle * b0.gdtf_ratio
+	var overridden := fx.any(func(it): return float(it.get("beam_angle", 0)) > 0 or float(it.get("field_angle", 0)) > 0)
+	var cap := UI.hbox(6)
+	var l := UI.caps("Optics")
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cap.add_child(l)
+	if overridden:
+		cap.add_child(UI.button("Use GDTF", func(): _patch_all(fx, {"beam_angle": 0.0, "field_angle": 0.0})))
+	_sel_box.add_child(cap)
+	var row := UI.hbox(6)
+	var bv = _common_num(fx, "beam_angle")
+	var fv = _common_num(fx, "field_angle")
+	row.add_child(UI.num_field("Beam°", (bv if bv > 0 else gdtf_beam) if bv != null else null,
+		func(v): _patch_all(fx, {"beam_angle": clampf(v, 0.0, 120.0)}), UI.DIM, "%.1f"))
+	row.add_child(UI.num_field("Field°", (fv if fv > 0 else gdtf_field) if fv != null else null,
+		func(v): _patch_all(fx, {"field_angle": clampf(v, 0.0, 160.0)}), UI.DIM, "%.1f"))
+	_sel_box.add_child(row)
+	_sel_box.add_child(UI.label("GDTF: %.1f° beam, %.1f° field%s" % [gdtf_beam, gdtf_field, "  (overridden)" if overridden else ""], UI.DIM, 11))
+
+
+func _common_num(items: Array, key: String):
+	var v := float(items[0].get(key, 0.0))
+	for it in items:
+		if absf(float(it.get(key, 0.0)) - v) > 0.001:
+			return null
+	return v

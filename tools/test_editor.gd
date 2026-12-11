@@ -34,7 +34,7 @@ func _go() -> void:
 		_t_mode_change, _t_dmx_16bit_pan, _t_strobe_and_wheel, _t_save_load_gdtf,
 		_t_array_dialog_safety, _t_live_keys, _t_sheet_edit, _t_ui_scale, _t_gdtf_files,
 		_t_scale_rotated_box, _t_alt_drag_one_step, _t_geometry_refs, _t_title_and_quit, _t_drag_on_floor,
-		_t_test_light,
+		_t_test_light, _t_features,
 	]
 	_run()
 
@@ -571,3 +571,48 @@ func _t_test_light() -> void:
 		ed.clear_test_light()
 		ed.select([])
 		ed.rig.remove([uid])
+
+
+func _t_features() -> void:
+	# MH1: prism -> 3 facet beams; frost widens; optics override; save/load keeps it.
+	var p := _gdtf("Rush_MH_1")
+	var t := RigScene.gdtf_type(p)
+	var uid: int = ed.rig.add_fixture(p, t.name, "Standard 17ch", 17, Vector3(0, 6, 6), {"universe": 11, "address": 1})
+	await process_frame
+	var n: VisFixture = ed.scene.node_for(uid)
+	var u := PackedByteArray()
+	u.resize(512)
+	var at := {}
+	for ch in n._mode.channels:
+		at[String(ch.attribute)] = ch.offsets[0] - 1
+	u[at.Dimmer] = 255
+	u[at.Shutter1] = _open_value(t)
+	ed.dmx._universes[11] = u
+	for i in 3:
+		await process_frame
+	var b: Dictionary = n._beams[0]
+	check(b.main.light.visible and b.facets.is_empty(), "MH1 open beam, no facets")
+	var spot0: float = b.main.light.spot_angle
+	u = u.duplicate()
+	u[at.Prism1] = 140
+	ed.dmx._universes[11] = u
+	for i in 3:
+		await process_frame
+	check(b.facets.size() == 3 and not b.main.light.visible and b.facets.all(func(f): return f.light.visible), "prism: 3 facet beams, main off")
+	u = u.duplicate()
+	u[at.Prism1] = 0
+	ed.dmx._universes[11] = u
+	ed.rig.update(uid, {"beam_angle": 10.0, "field_angle": 12.0})
+	for i in 3:
+		await process_frame
+	check(absf(float(b.base_angle) - 10.0) < 0.01 and absf(float(b.field_ratio) - 1.2) < 0.01, "optics override applied")
+	check(not b.facets.any(func(f): return f.light.visible), "prism out: facets off")
+	ed.rig.update(uid, {"beam_angle": 0.0, "field_angle": 0.0})
+	await process_frame
+	check(absf(float(b.base_angle) - float(b.gdtf_angle)) < 0.01, "optics back to GDTF")
+	var f := OS.get_cache_dir().path_join("pultvis_optics.pultvis")
+	ed.rig.update(uid, {"beam_angle": 6.6})
+	check(ed.rig.save(f) == OK, "save optics")
+	var r2 := Rig.new()
+	check(r2.load_file(f) == OK and r2.fixtures().any(func(it): return absf(float(it.get("beam_angle", 0)) - 6.6) < 0.01), "optics saved in .pultvis")
+	ed.rig.remove([uid])

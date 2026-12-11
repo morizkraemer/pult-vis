@@ -63,10 +63,16 @@ func _exit_tree() -> void:
 
 func _free_occlusion() -> void:
 	for b in _beams:
-		if b.has("occ_row"):
-			BeamFX.free_occlusion_row(b.occ_row)
-			b.erase("occ_row")
-			b.erase("occ_key")
+		_free_emitter_occ(b.main)
+		for f in b.facets:
+			_free_emitter_occ(f)
+
+
+func _free_emitter_occ(e: Dictionary) -> void:
+	if e.has("occ_row"):
+		BeamFX.free_occlusion_row(e.occ_row)
+		e.erase("occ_row")
+		e.erase("occ_key")
 
 
 func setup(t: GdtfType, mode: String) -> void:
@@ -270,22 +276,6 @@ func _add_beam(n: Node3D, g: Dictionary) -> void:
 	var angle: float = clampf(g.get("beam_angle", 25.0), 1.0, 120.0)
 	var lumens: float = maxf(g.get("lumens", 10000.0), 100.0)
 	var radius: float = clampf(g.get("beam_radius", 0.05), 0.01, 0.5)
-	var light := SpotLight3D.new()
-	light.name = "Light"
-	light.light_volumetric_fog_energy = BEAM_FOG_ENERGY
-	# Low: Godot lights are points, so on a glossy floor the lamp's specular
-	# highlight stretches into a bright streak that reads as a second beam
-	# going down through the floor (Moriz, 10 Dec). 0.1 keeps a faint sheen.
-	light.light_specular = 0.1
-	light.spot_range = BEAM_RANGE
-	light.spot_attenuation = BEAM_ATTENUATION
-	light.spot_angle = angle * 0.5
-	light.spot_angle_attenuation = BEAM_ANGLE_ATTENUATION
-	light.shadow_enabled = StageScript.light_shadows()
-	light.shadow_bias = 0.03
-	light.shadow_normal_bias = 1.0
-	light.visible = false
-	n.add_child(light)
 	# Field angle (10 % point). Many GDTFs repeat the beam angle or list a
 	# tight field for washes; real optics by type: LED pars and washes fall off
 	# softly (field ~1.6-2x beam), profiles/spots are hard (~1.15x), beams ~1.05x.
@@ -294,14 +284,7 @@ func _add_beam(n: Node3D, g: Dictionary) -> void:
 	var field: float = clampf(g.get("field_angle", angle), angle, 160.0)
 	if field < angle * min_ratio:
 		field = minf(angle * min_ratio, 160.0)
-	var cone: MeshInstance3D = BeamFX.make_beam(angle, field, radius)
-	cone.visible = false
-	cone.layers = BEAM_LAYER
-	n.add_child(cone)
-	var halo: MeshInstance3D = BeamFX.make_halo(radius)
-	halo.visible = false
-	halo.layers = BEAM_LAYER
-	n.add_child(halo)
+	var main := _make_emitter(n, angle, field, radius)
 	# Emissive lens disc facing -Z (out of the fixture).
 	var disc := CylinderMesh.new()
 	disc.top_radius = radius
@@ -318,8 +301,57 @@ func _add_beam(n: Node3D, g: Dictionary) -> void:
 	lens.rotation.x = PI / 2.0
 	lens.position.z = -0.003
 	n.add_child(lens)
-	_beams.append({"node": n, "light": light, "cone": cone, "halo": halo, "lens_mat": lens_mat,
-		"angle": angle, "base_angle": angle, "field_ratio": field / angle, "lumens": lumens, "radius": radius, "gobo": null})
+	_beams.append({"node": n, "main": main, "light": main.light, "cone": main.cone, "halo": main.halo,
+		"facets": [], "prism_key": "", "holder": null, "lens_mat": lens_mat,
+		"base_angle": angle, "field_ratio": field / angle, "gdtf_angle": angle, "gdtf_ratio": field / angle,
+		"lumens": lumens, "radius": radius, "rot": {}, "wheel_pos": {}})
+
+
+## Light + cone + halo under one pivot (beam along the pivot's -Z). Turning
+## the pivot about Z turns the gobo; the prism gives every facet its own.
+func _make_emitter(parent: Node3D, angle: float, field: float, radius: float) -> Dictionary:
+	var pivot := Node3D.new()
+	pivot.name = "Emitter"
+	parent.add_child(pivot)
+	var light := SpotLight3D.new()
+	light.name = "Light"
+	light.light_volumetric_fog_energy = BEAM_FOG_ENERGY
+	# Low: Godot lights are points, so on a glossy floor the lamp's specular
+	# highlight stretches into a bright streak that reads as a second beam
+	# going down through the floor (Moriz, 10 Dec). 0.1 keeps a faint sheen.
+	light.light_specular = 0.1
+	light.spot_range = BEAM_RANGE
+	light.spot_attenuation = BEAM_ATTENUATION
+	light.spot_angle = angle * 0.5
+	light.spot_angle_attenuation = BEAM_ANGLE_ATTENUATION
+	light.shadow_enabled = StageScript.light_shadows()
+	light.shadow_bias = 0.03
+	light.shadow_normal_bias = 1.0
+	light.visible = false
+	pivot.add_child(light)
+	var cone: MeshInstance3D = BeamFX.make_beam(angle, field, radius)
+	cone.visible = false
+	cone.layers = BEAM_LAYER
+	pivot.add_child(cone)
+	var halo: MeshInstance3D = BeamFX.make_halo(radius)
+	halo.visible = false
+	halo.layers = BEAM_LAYER
+	pivot.add_child(halo)
+	return {"pivot": pivot, "light": light, "cone": cone, "halo": halo, "gobo": null}
+
+
+## Beam/field angle override (degrees, 0 = from the GDTF). Some GDTFs are
+## wrong: the Alpha Beam 700 one says 25° wash, the real fixture is 6.6°.
+func set_optics(beam_deg: float, field_deg: float) -> void:
+	for b in _beams:
+		var ang: float = clampf(beam_deg, 0.5, 120.0) if beam_deg > 0.0 else float(b.gdtf_angle)
+		b.base_angle = ang
+		if field_deg > 0.0:
+			b.field_ratio = maxf(field_deg / ang, 1.0)
+		elif beam_deg > 0.0:
+			b.field_ratio = 1.05 if ang < 10.0 else float(b.gdtf_ratio)
+		else:
+			b.field_ratio = b.gdtf_ratio
 
 
 ## A mode without Beam geometries (badly made GDTFs, LED bars): every
@@ -359,7 +391,7 @@ func _fit_lenses() -> void:
 				front = minf(front, box.position.z)
 		if front < 0.0:
 			for c in n.get_children():
-				if c is SpotLight3D or c is MeshInstance3D or c is GeometryInstance3D:
+				if c is Node3D:
 					(c as Node3D).position.z += front - 0.002
 
 
@@ -399,7 +431,7 @@ func apply_dmx(dmx: DmxInput, universe: int, address: int, delta: float, test: D
 		data = TestLight.apply(data, address, _mode, TestLight.override(_mode, test, fixture_type.wheels))
 	_decode(data, address)
 	_apply_axes(delta)
-	_apply_beams()
+	_apply_beams(delta)
 
 
 func _decode(data: PackedByteArray, address: int) -> void:
@@ -484,8 +516,9 @@ func _collect(n: Node, prefix: String) -> Dictionary:
 	return out
 
 
-func _apply_beams() -> void:
+func _apply_beams(delta: float = 0.0) -> void:
 	var t := Time.get_ticks_msec() / 1000.0
+	var dt := clampf(delta, 0.0, 0.1)
 	for b in _beams:
 		var n: Node3D = b.node
 		var has_dimmer := false
@@ -506,7 +539,7 @@ func _apply_beams() -> void:
 				level *= 1.0 if fmod(t * hz, 1.0) < 0.25 else 0.0
 			elif nm.contains("close") or (a == "Shutter1" and nm.contains("blackout")):
 				level = 0.0
-		# Colour: additive emitters, else white; then CMY and wheels.
+		# Colour: additive emitters, else white; then CMY, CTO and wheels.
 		var col := Color(0, 0, 0)
 		var adds := _collect(n, "ColorAdd_")
 		adds.merge(_collect(n, "ColorRGB_"))
@@ -535,70 +568,319 @@ func _apply_beams() -> void:
 				"R": col.g *= 1.0 - f; col.b *= 1.0 - f
 				"G": col.r *= 1.0 - f; col.b *= 1.0 - f
 				"B": col.r *= 1.0 - f; col.g *= 1.0 - f
+		var cto = _lookup(n, "CTO")
+		if cto != null:
+			col = Color(col.r, col.g * lerpf(1.0, 0.72, cto.frac), col.b * lerpf(1.0, 0.42, cto.frac))
 		for wa in ["Color1", "Color2", "Color3"]:
-			var w = _lookup(n, wa)
-			if w != null:
-				var c := _slot_color(w)
+			var ws := _wheel_slot(b, n, wa, dt, t)
+			if not ws.is_empty():
+				var c := _slot_color(ws.wheel, ws.slot)
+				if ws.next > 0.0:
+					c = c.lerp(_slot_color(ws.wheel, ws.slot % maxi(1, ws.count) + 1), ws.next)
 				col = Color(col.r * c.r, col.g * c.g, col.b * c.b)
 		var intensity := level * color_level
 		if not has_dimmer and adds.is_empty():
 			intensity = level  # nothing to dim with: lamp on
-		# Zoom
+		# Zoom, iris
 		var angle: float = b.base_angle
+		var fr: float = b.field_ratio
 		var z = _lookup(n, "Zoom")
 		if z != null and z.attr == "Zoom" and z.phys >= 1.0 and z.phys <= 120.0:
 			angle = z.phys
 		var iris = _lookup(n, "Iris")
 		if iris != null and iris.attr == "Iris":
 			angle *= lerpf(1.0, 0.25, iris.frac)
-		# Gobo
-		var gobo: Texture2D = null
-		for ga in ["Gobo1", "Gobo2"]:
-			var g = _lookup(n, ga)
-			if g != null:
-				var tex := _slot_gobo(g)
-				if tex != null:
-					gobo = tex
-		_set_beam(b, col, intensity, angle, gobo)
+		# Frost: wider, much softer edge, gobo washed out.
+		var frost := 0.0
+		for fa in ["Frost1", "Frost2"]:
+			var fv = _lookup(n, fa)
+			if fv != null and String(fv.attr).begins_with("Frost"):
+				frost = maxf(frost, fv.frac)
+		angle *= 1.0 + 0.15 * frost
+		fr = lerpf(fr, maxf(fr * 1.6, 2.4), frost)
+		# Focus: the gobo is sharp at one throw distance. Focus 0..1 maps to
+		# 1.5..45 m (log), so like the real thing it needs dialling in per throw.
+		var blur := frost * 3.0
+		var foc = _lookup(n, "Focus1")
+		if foc != null and String(foc.attr).begins_with("Focus"):
+			var d_f := 1.5 * pow(30.0, clampf(foc.frac, 0.0, 1.0))
+			var src: Dictionary = b.main if (b.facets.is_empty() or b.main.has("center")) else b.facets[0]
+			var throw_c: float = maxf(float(src.get("center", 8.0)), 0.5)
+			blur += clampf(absf(log(throw_c / d_f)) * 1.4, 0.0, 3.0)
+		blur = clampf(blur, 0.0, 4.0)
+		fr *= 1.0 + 0.05 * blur   # out of focus: softer beam edge too
+		# Gobos: both wheels at once (multiplied), turning, shaking, spinning.
+		var g1 := _wheel_slot(b, n, "Gobo1", dt, t)
+		var g2 := _wheel_slot(b, n, "Gobo2", dt, t)
+		var gobo := _gobo_texture(g1, g2, blur)
+		var grot := 0.0
+		if gobo != null:
+			var idx := 2 if (not g2.is_empty() and _gobo_image(g2.wheel, g2.slot) != null) else 1
+			grot = _wheel_rotation(b, n, "Gobo", idx, dt)
+			if is_nan(grot):
+				grot = _wheel_rotation(b, n, "Gobo", 3 - idx, dt)
+			if is_nan(grot):
+				grot = 0.0
+			grot += float(g1.get("wobble", 0.0)) + float(g2.get("wobble", 0.0))
+		# Prism
+		var facets := _prism_facets(n)
+		if facets.is_empty():
+			_hide_facets(b)
+			(b.main.pivot as Node3D).rotation.z = deg_to_rad(grot)
+			_set_emitter(b, b.main, col, intensity, angle, fr, gobo)
+		else:
+			_set_emitter(b, b.main, col, 0.0, angle, fr, gobo)
+			_ensure_facets(b, facets, angle)
+			var prot := _wheel_rotation(b, n, "Prism", 1, dt)
+			(b.holder as Node3D).rotation.z = deg_to_rad(0.0 if is_nan(prot) else prot)
+			var k := intensity * 1.3 / sqrt(float(b.facets.size()))
+			for f in b.facets:
+				(f.pivot as Node3D).basis = (f.dir as Basis) * Basis(Vector3(0, 0, 1), deg_to_rad(grot + float(f.spin)))
+				var fc: Color = f.color
+				_set_emitter(b, f, Color(col.r * fc.r, col.g * fc.g, col.b * fc.b), k, angle, fr, gobo)
+		# Hot lens: over 1.0 so it blooms.
+		var lm: float = sqrt(b.lumens / 7000.0)
+		var lc := col.linear_to_srgb() if intensity > 0.002 else Color(0.02, 0.02, 0.025)
+		(b.lens_mat as StandardMaterial3D).albedo_color = lc * ((1.0 + 7.0 * intensity * clampf(lm, 0.3, 2.0)) if intensity > 0.002 else 1.0)
 
 
-func _slot_index(w: Dictionary) -> int:
-	if w.slot > 0:
-		return w.slot
-	return 0
+## Wheel slot under channel `key` (Color1, Gobo2 …): {wheel, slot (1-based),
+## count, next (0..1 towards the next slot while the wheel spins), wobble (deg)}.
+## {} when the channel is missing or the slot is "open".
+func _wheel_slot(b: Dictionary, n: Node, key: String, dt: float, t: float) -> Dictionary:
+	var w = _lookup(n, key)
+	if w == null:
+		return {}
+	var wheel := String(w.wheel)
+	var slots: Array = fixture_type.wheels.get(wheel, [])
+	var count := slots.size()
+	if count == 0:
+		return {}
+	var a := String(w.attr)
+	var out := {"wheel": wheel, "slot": int(w.slot), "count": count, "next": 0.0, "wobble": 0.0}
+	if a.contains("WheelSpin") or a.contains("WheelAudio") or a.contains("WheelRandom"):
+		# Spinning wheel: phys is the wheel's speed (deg/s), slots pass by.
+		var spd := clampf(float(w.phys) / 360.0 * count, -12.0, 12.0)
+		var pos: float = fposmod(float(b.wheel_pos.get(key, 0.0)) + spd * dt, float(count))
+		b.wheel_pos[key] = pos
+		out.slot = int(pos) + 1
+		out.next = pos - floorf(pos)
+	elif a.contains("Shake"):
+		var hz := clampf(float(w.phys), 0.3, 10.0)
+		out.wobble = sin(t * TAU * hz) * 12.0
+		b.wheel_pos[key] = float(int(w.slot) - 1)
+	else:
+		if int(w.slot) < 1:
+			return {}
+		b.wheel_pos[key] = float(int(w.slot) - 1)
+	if out.slot < 1 or out.slot > count:
+		return {}
+	return out
 
 
-func _slot_color(w: Dictionary) -> Color:
-	var slots: Array = fixture_type.wheels.get(w.wheel, [])
-	var i := _slot_index(w)
-	if i >= 1 and i <= slots.size():
-		return (slots[i - 1].color as Color).srgb_to_linear()
+## Gobo/prism rotation in degrees from the channel `<Family><idx>Pos…`
+## (index = angle, rotate = speed in deg/s, accumulated). NAN without one.
+func _wheel_rotation(b: Dictionary, n: Node, family: String, idx: int, dt: float) -> float:
+	var pre := "%s%dPos" % [family, idx]
+	var vals := _collect(n, pre)
+	if vals.is_empty():
+		return NAN
+	var v: Dictionary = vals.values()[0]
+	var a := String(v.attr)
+	var acc: float = b.rot.get(pre, 0.0)
+	if a.contains("Rotate") or a.contains("Spin"):
+		acc = fmod(acc + clampf(float(v.phys), -720.0, 720.0) * dt, 360.0)
+	else:
+		acc = float(v.phys)
+	b.rot[pre] = acc
+	return acc
+
+
+func _slot_color(wheel: String, slot: int) -> Color:
+	var slots: Array = fixture_type.wheels.get(wheel, [])
+	if slot >= 1 and slot <= slots.size():
+		return (slots[slot - 1].color as Color).srgb_to_linear()
 	return Color(1, 1, 1)
 
 
-func _slot_gobo(w: Dictionary) -> Texture2D:
-	var slots: Array = fixture_type.wheels.get(w.wheel, [])
-	var i := _slot_index(w)
-	if i < 1 or i > slots.size():
+## Gobo picture of a wheel slot (null = open). Slots that name a gobo but
+## ship no picture get a stand-in pattern (MH1: Martin doesn't publish them).
+func _gobo_image(wheel: String, slot: int) -> Image:
+	var slots: Array = fixture_type.wheels.get(wheel, [])
+	if slot < 1 or slot > slots.size():
 		return null
-	var key := "%s/%d" % [w.wheel, i]
+	var key := "img|%s/%d" % [wheel, slot]
 	if _gobo_cache.has(key):
 		return _gobo_cache[key]
-	var img: Image = slots[i - 1].image
-	var tex: Texture2D = null
+	var img: Image = slots[slot - 1].image
+	var out: Image = null
 	if img != null:
-		var im := img.duplicate() as Image
-		im.convert(Image.FORMAT_RGBA8)
-		# Many gobo images are black on transparent/white: use luminance x alpha.
-		tex = ImageTexture.create_from_image(im)
+		out = img.duplicate() as Image
+		if out.is_compressed():
+			out.decompress()
+		out.convert(Image.FORMAT_RGBA8)
+		out.resize(256, 256, Image.INTERPOLATE_BILINEAR)
 	else:
-		var nm := String(slots[i - 1].get("name", "")).to_lower()
+		var nm := String(slots[slot - 1].get("name", "")).to_lower()
 		if not ("open" in nm) and nm != "":
-			# The GDTF names a gobo but ships no picture (MH1: Martin doesn't
-			# publish them). Draw a stand-in pattern per slot so slots differ.
-			tex = ImageTexture.create_from_image(placeholder_gobo(hash(key)))
+			out = placeholder_gobo(hash("%s/%d" % [wheel, slot]))
+			out.resize(256, 256, Image.INTERPOLATE_BILINEAR)
+	_gobo_cache[key] = out
+	return out
+
+
+## Projected gobo for both wheels (multiplied) at a blur level (0 sharp .. 4).
+func _gobo_texture(g1: Dictionary, g2: Dictionary, blur: float) -> Texture2D:
+	var i1: Image = _gobo_image(g1.wheel, g1.slot) if not g1.is_empty() else null
+	var i2: Image = _gobo_image(g2.wheel, g2.slot) if not g2.is_empty() else null
+	if i1 == null and i2 == null:
+		return null
+	var lv := roundf(blur * 2.0) / 2.0
+	var key := "tex|%s|%s|%.1f" % [
+		"%s/%d" % [g1.wheel, g1.slot] if i1 else "-", "%s/%d" % [g2.wheel, g2.slot] if i2 else "-", lv]
+	if _gobo_cache.has(key):
+		return _gobo_cache[key]
+	var img: Image
+	if i1 != null and i2 != null:
+		img = i1.duplicate() as Image
+		for y in img.get_height():
+			for x in img.get_width():
+				var c1 := img.get_pixel(x, y)
+				var c2 := i2.get_pixel(x, y)
+				img.set_pixel(x, y, Color(c1.r * c2.r, c1.g * c2.g, c1.b * c2.b, c1.a * c2.a))
+	else:
+		img = (i1 if i1 != null else i2).duplicate() as Image
+	if lv > 0.0:
+		# Cheap blur: shrink, then scale back up smoothly.
+		var s := maxi(4, int(256.0 / pow(2.0, lv * 1.4 + 0.6)))
+		img.resize(s, s, Image.INTERPOLATE_BILINEAR)
+		# Back up in doublings: each bilinear step smooths, no blocky steps.
+		while s < 256:
+			s = mini(s * 2, 256)
+			img.resize(s, s, Image.INTERPOLATE_BILINEAR)
+	var tex := ImageTexture.create_from_image(img)
 	_gobo_cache[key] = tex
 	return tex
+
+
+## Facets of the prism slot in use: [{dir: Basis, spin: deg, color: Color}]
+## ([] = no prism). GDTF facet matrices are written in different ways (offset
+## in the third column or the third row); offsets that would mean more than
+## 20° off axis are scaled to a believable prism spread.
+func _prism_facets(n: Node) -> Array:
+	var p = _lookup(n, "Prism1")
+	if p == null or int(p.slot) < 1:
+		return []
+	var slots: Array = fixture_type.wheels.get(String(p.wheel), [])
+	if int(p.slot) > slots.size():
+		return []
+	var slot: Dictionary = slots[int(p.slot) - 1]
+	var defs: Array = (slot.get("facets", []) as Array).duplicate()
+	if defs.is_empty():
+		# A prism slot without facets: n facets in a ring from its name ("3-facet").
+		var nm := String(slot.get("name", "")).to_lower()
+		if nm.contains("open") or nm == "":
+			return []
+		var cnt := 3
+		var rx := RegEx.create_from_string("(\\d+)")
+		var m := rx.search(nm)
+		if m:
+			cnt = clampi(int(m.get_string(1)), 2, 16)
+		for i in cnt:
+			var ang := TAU * i / cnt
+			defs.append({"color": Color(1, 1, 1), "rows": [Vector3(1, 0, cos(ang) * 0.2), Vector3(0, 1, sin(ang) * 0.2), Vector3(0, 0, 1)]})
+	var key := "%s/%d" % [p.wheel, p.slot]
+	return [key, defs]
+
+
+func _ensure_facets(b: Dictionary, pf: Array, angle: float) -> void:
+	var key := "%s|%.1f" % [pf[0], b.base_angle]
+	if b.prism_key == key:
+		return
+	_hide_facets(b, true)
+	var defs: Array = pf[1]
+	var offs: Array = []
+	var maxlen := 0.0
+	for d in defs:
+		var r: Array = d.rows
+		var o := Vector2(r[0].z + r[2].x, r[1].z + r[2].y)
+		offs.append(o)
+		maxlen = maxf(maxlen, o.length())
+	var scale := 1.0
+	if maxlen > 0.0001 and rad_to_deg(atan(maxlen)) > 20.0:
+		scale = tan(deg_to_rad(clampf(float(b.base_angle) * 1.3, 4.0, 15.0))) / maxlen
+	var holder := Node3D.new()
+	holder.name = "Prism"
+	(b.node as Node3D).add_child(holder)
+	holder.position = (b.main.pivot as Node3D).position
+	b.holder = holder
+	var field: float = b.base_angle * b.field_ratio
+	for i in defs.size():
+		var o: Vector2 = offs[i] * scale
+		var dir := Vector3(o.x, o.y, -1.0).normalized()
+		var basis := Basis(Quaternion(Vector3(0, 0, -1), dir)) if o.length() > 0.0001 else Basis.IDENTITY
+		var r: Array = defs[i].rows
+		var e := _make_emitter(holder, b.base_angle, field, b.radius)
+		e.dir = basis
+		e.spin = rad_to_deg(atan2(r[0].y, r[0].x))
+		e.color = (defs[i].color as Color).srgb_to_linear() if defs[i].has("color") else Color(1, 1, 1)
+		b.facets.append(e)
+	b.prism_key = key
+
+
+func _hide_facets(b: Dictionary, free := false) -> void:
+	if b.facets.is_empty():
+		return
+	if not free:
+		for f in b.facets:
+			_set_emitter(b, f, Color.BLACK, 0.0, 1.0, 1.0, null)
+		return
+	for f in b.facets:
+		_free_emitter_occ(f)
+	if b.holder != null and is_instance_valid(b.holder):
+		(b.holder as Node).queue_free()
+	b.facets = []
+	b.holder = null
+	b.prism_key = ""
+
+
+func _set_emitter(b: Dictionary, e: Dictionary, col_lin: Color, intensity: float, angle: float, field_ratio: float, gobo: Texture2D) -> void:
+	var light: SpotLight3D = e.light
+	var cone: MeshInstance3D = e.cone
+	var halo: MeshInstance3D = e.halo
+	var on := intensity > 0.002
+	var col := col_lin.linear_to_srgb() if col_lin.r + col_lin.g + col_lin.b > 0.0 else Color(0, 0, 0)
+	light.visible = on
+	cone.visible = on
+	halo.visible = on
+	if not on:
+		return
+	# Brightness grows with sqrt(lumens): a 23k lm beam is brighter than a
+	# 7k one but must not flood the whole haze (tonemapping can't take 3x).
+	var lm: float = sqrt(b.lumens / 7000.0)
+	light.light_color = col
+	light.light_energy = 7000.0 * BEAM_ENERGY_PER_LM * lm * intensity
+	# Floor pool follows the same profile: the light reaches to the cone's
+	# extent and its edge is soft for washes, hard for spots.
+	var field_deg: float = angle * field_ratio
+	var tb := tan(deg_to_rad(clampf(angle, 0.5, 120.0) * 0.5))
+	var n := BeamFX.profile_exp(tan(deg_to_rad(clampf(field_deg, 0.5, 160.0) * 0.5)) / tb)
+	var reach := rad_to_deg(atan(tb * BeamFX.extent_ratio(n)))
+	light.spot_angle = clampf(reach, 0.5, 89.0)
+	light.spot_angle_attenuation = clampf(n * 0.45, 0.6, 6.0)
+	light.light_projector = gobo
+	light.shadow_enabled = StageScript.light_shadows()
+	var throw := _throw(e.pivot, reach, e)
+	BeamFX.shape(cone, angle, field_deg, throw)
+	if gobo != e.gobo:
+		cone.material_override = BeamFX.material_for(gobo, cone.material_override as ShaderMaterial)
+		e.gobo = gobo
+	cone.set_instance_shader_parameter("beam_color", col)
+	cone.set_instance_shader_parameter("beam_intensity", intensity * lm)
+	for k in ["beam_tan", "beam_field"]:
+		halo.set_instance_shader_parameter(k, cone.get_instance_shader_parameter(k))
+	halo.set_instance_shader_parameter("beam_color", col)
+	halo.set_instance_shader_parameter("beam_intensity", intensity * clampf(lm, 0.5, 2.0))
 
 
 ## A stand-in gobo: white pattern on black, inside a round aperture.
@@ -634,49 +916,6 @@ static func placeholder_gobo(seed_: int) -> Image:
 	return img
 
 
-func _set_beam(b: Dictionary, col_lin: Color, intensity: float, angle: float, gobo: Texture2D) -> void:
-	var light: SpotLight3D = b.light
-	var cone: MeshInstance3D = b.cone
-	var halo: MeshInstance3D = b.halo
-	var lens_mat: StandardMaterial3D = b.lens_mat
-	var on := intensity > 0.002
-	var col := col_lin.linear_to_srgb() if col_lin.r + col_lin.g + col_lin.b > 0.0 else Color(0, 0, 0)
-	light.visible = on
-	cone.visible = on
-	halo.visible = on
-	if not on:
-		lens_mat.albedo_color = Color(0.02, 0.02, 0.025)
-		return
-	# Brightness grows with sqrt(lumens): a 23k lm beam is brighter than a
-	# 7k one but must not flood the whole haze (tonemapping can't take 3x).
-	var lm: float = sqrt(b.lumens / 7000.0)
-	light.light_color = col
-	light.light_energy = 7000.0 * BEAM_ENERGY_PER_LM * lm * intensity
-	# Floor pool follows the same profile: the light reaches to the cone's
-	# extent and its edge is soft for washes, hard for spots.
-	var field_deg: float = angle * float(b.field_ratio)
-	var tb := tan(deg_to_rad(clampf(angle, 0.5, 120.0) * 0.5))
-	var n := BeamFX.profile_exp(tan(deg_to_rad(clampf(field_deg, 0.5, 160.0) * 0.5)) / tb)
-	var reach := rad_to_deg(atan(tb * BeamFX.extent_ratio(n)))
-	light.spot_angle = clampf(reach, 0.5, 89.0)
-	light.spot_angle_attenuation = clampf(n * 0.45, 0.6, 6.0)
-	light.light_projector = gobo
-	light.shadow_enabled = StageScript.light_shadows()
-	var throw := _throw(b.node, reach, b)
-	BeamFX.shape(cone, angle, field_deg, throw)
-	if gobo != b.gobo:
-		cone.material_override = BeamFX.material_for(gobo, cone.material_override as ShaderMaterial)
-		b.gobo = gobo
-	cone.set_instance_shader_parameter("beam_color", col)
-	cone.set_instance_shader_parameter("beam_intensity", intensity * lm)
-	for k in ["beam_tan", "beam_field"]:
-		halo.set_instance_shader_parameter(k, cone.get_instance_shader_parameter(k))
-	halo.set_instance_shader_parameter("beam_color", col)
-	halo.set_instance_shader_parameter("beam_intensity", intensity * clampf(lm, 0.5, 2.0))
-	# Hot lens: over 1.0 so it blooms.
-	lens_mat.albedo_color = Color(col.r, col.g, col.b) * (1.0 + 7.0 * intensity * clampf(lm, 0.3, 2.0))
-
-
 ## How far the beam volume reaches (along the beam axis). Rays go out along
 ## the axis and around the beam edge; the longest hit (physics, else the
 ## floor plane), plus a margin for corners between the rays (where a wall
@@ -694,6 +933,10 @@ func _throw(n: Node3D, half_angle_deg: float = 0.0, b: Dictionary = {}) -> float
 	# moved or zoomed.
 	var key := [n.global_transform, half_angle_deg]
 	if not b.is_empty() and b.get("occ_key") == key:
+		return b.throw
+	# Moving or turning (gobo/prism rotation): at most ~25 updates a second.
+	var now := Time.get_ticks_msec()
+	if not b.is_empty() and b.has("throw") and now - int(b.get("occ_t", 0)) < 40:
 		return b.throw
 	var from := n.global_position
 	var basis := n.global_basis.orthonormalized()
@@ -729,5 +972,8 @@ func _throw(n: Node3D, half_angle_deg: float = 0.0, b: Dictionary = {}) -> float
 			b.cone.set_instance_shader_parameter("beam_row", float(b.occ_row))
 		BeamFX.write_occlusion(b.occ_row, depths)
 		b.occ_key = key
+		b.occ_t = now
 		b.throw = throw
+		var c := N / 2
+		b.center = (depths[c * N + c] + depths[(c - 1) * N + c - 1] + depths[c * N + c - 1] + depths[(c - 1) * N + c]) * 0.25
 	return throw

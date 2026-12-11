@@ -123,7 +123,15 @@ func _parse(ft: Dictionary) -> void:
 			if s.tag != "Slot":
 				continue
 			var media: String = s.attrs.get("MediaFileName", "")
+			var facets: Array = []
+			for fc in s.children:
+				if fc.tag == "Facet":
+					facets.append({
+						"color": cie_to_color(fc.attrs.get("Color", "0.3127,0.3290,100")),
+						"rows": _matrix_rows(fc.attrs.get("Rotation", "")),
+					})
 			slots.append({
+				"facets": facets,
 				"name": s.attrs.get("Name", ""),
 				"color": cie_to_color(s.attrs.get("Color", "0.3127,0.3290,100")),
 				"image": _wheel_image(media),
@@ -150,6 +158,18 @@ func _parse(ft: Dictionary) -> void:
 	for m in _child(ft, "DMXModes").get("children", []):
 		if m.tag == "DMXMode":
 			modes.append(_mode(m))
+
+
+## "{a,b,c}{d,e,f}{g,h,i}" -> [Vector3 row0, row1, row2] (identity when unreadable).
+static func _matrix_rows(txt: String) -> Array:
+	var rows: Array = []
+	for part in txt.replace("}", "").split("{", false):
+		var v := part.split(",", false)
+		if v.size() >= 3:
+			rows.append(Vector3(float(v[0]), float(v[1]), float(v[2])))
+	if rows.size() != 3:
+		return [Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1)]
+	return rows
 
 
 func _wheel_image(media: String) -> Image:

@@ -240,6 +240,9 @@ func _place(n: Node3D, it: Dictionary) -> void:
 	n.position = Vector3(p[0], p[1], p[2])
 	n.rotation_degrees = Vector3(r[0], r[1], r[2])
 	match it.kind:
+		"fixture":
+			if n is VisFixture:
+				(n as VisFixture).set_optics(float(it.get("beam_angle", 0.0)), float(it.get("field_angle", 0.0)))
 		"plane", "box":
 			var s: Array = it.size
 			var size := Vector3(s[0], 0.02, s[1]) if it.kind == "plane" else Vector3(s[0], s[1], s[2])

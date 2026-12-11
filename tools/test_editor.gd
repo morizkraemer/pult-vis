@@ -34,6 +34,7 @@ func _go() -> void:
 		_t_mode_change, _t_dmx_16bit_pan, _t_strobe_and_wheel, _t_save_load_gdtf,
 		_t_array_dialog_safety, _t_live_keys, _t_sheet_edit, _t_ui_scale, _t_gdtf_files,
 		_t_scale_rotated_box, _t_alt_drag_one_step, _t_geometry_refs, _t_title_and_quit, _t_drag_on_floor,
+		_t_test_light,
 	]
 	_run()
 
@@ -526,3 +527,47 @@ func _t_drag_on_floor() -> void:
 	_mouse(persp, p, false)
 	check(ed.selection == [plane.uid], "a click on the floor selects it")
 	ed.select([])
+
+
+func _t_test_light() -> void:
+	# Every bundled fixture: no DMX, Highlight lights it; Clear turns it off;
+	# a test Dimmer + Red makes a red beam.
+	var paths: Array = []
+	for f in DirAccess.get_files_at("res://fixtures"):
+		if f.ends_with(".gdtf"):
+			paths.append("res://fixtures/" + f)
+	for p in paths:
+		var t := RigScene.gdtf_type(p)
+		if t == null:
+			continue
+		var mode: String = t.mode_names()[0]
+		var uid: int = ed.rig.add_fixture(p, t.name, mode, t.channel_count(mode), Vector3(0, 6, 0), {"universe": 9, "address": 1})
+		ed.dmx._universes.erase(9)
+		ed.select([uid])
+		for i in 3:
+			await process_frame
+		var n: VisFixture = ed.scene.node_for(uid)
+		var lit := func() -> bool:
+			for b in n._beams:
+				if b.light.visible and b.light.light_energy > 0.01:
+					return true
+			return false
+		check(not lit.call(), "%s dark without DMX" % t.name)
+		ed.set_highlight(true)
+		for i in 3:
+			await process_frame
+		check(lit.call(), "%s Highlight lights it" % t.name)
+		ed.clear_test_light()
+		for i in 3:
+			await process_frame
+		check(not lit.call(), "%s Clear turns it off" % t.name)
+		ed.set_test_value("dim", 1.0)
+		ed.set_test_value("g", 0.0)
+		ed.set_test_value("b", 0.0)
+		for i in 3:
+			await process_frame
+		var c: Color = n._beams[0].light.light_color if lit.call() else Color.BLACK
+		check(lit.call() and c.r > 0.5 and c.g < 0.2 and c.b < 0.2, "%s test red %s" % [t.name, c])
+		ed.clear_test_light()
+		ed.select([])
+		ed.rig.remove([uid])

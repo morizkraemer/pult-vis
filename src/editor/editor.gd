@@ -46,6 +46,8 @@ var _list_dirty := true
 var _tick := 0.0
 var _syncing_tree := false
 var _cams := {}   # live camera presets
+var highlight := false   # H: selected fixtures full open white (MA3 Highlight)
+var test_vals := {}      # uid -> TestLight params set from the panel (not saved)
 
 
 func _ready() -> void:
@@ -532,6 +534,7 @@ func _rebuild_selection_panel() -> void:
 		name_e.focus_exited.connect(commit)
 		_sel_box.add_child(name_e)
 	if fx.size() > 0:
+		_test_light_section(fx)
 		_live_lbl = UI.label("", Color("#aab2bd"), 12)
 		_live_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 		_sel_box.add_child(_live_lbl)
@@ -612,6 +615,7 @@ func _orient(fx: Array, how: String) -> void:
 func select(uids: Array) -> void:
 	selection = uids.duplicate()
 	scene.selection = selection
+	_update_test_light()
 	_sync_tree_selection()
 	_sel_dirty = true
 	for p in panes:
@@ -1022,6 +1026,9 @@ func _update_status() -> void:
 		parts.append("%s %s U%d %.0f fps" % ["●" if ok else "○", s.proto, u, s.fps])
 	if parts.is_empty():
 		parts.append("○ no DMX (Art-Net 6454 / sACN 5568)")
+	var tl := _test_light_text()
+	if tl != "":
+		parts.append(tl)
 	_dmx_lbl.text = "   ".join(parts)
 	if _live_lbl and selection.size() > 0:
 		_live_lbl.text = "Live: " + scene.live_values(selection[0])
@@ -1092,7 +1099,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if k == null or not k.pressed or k.echo:
 		return
 	var cmd := k.ctrl_pressed or k.meta_pressed
-	if live and not (k.keycode in [KEY_L, KEY_ESCAPE, KEY_EQUAL, KEY_PLUS, KEY_KP_ADD, KEY_MINUS, KEY_KP_SUBTRACT, KEY_0, KEY_KP_0, KEY_S]):
+	if live and not (k.keycode in [KEY_L, KEY_H, KEY_ESCAPE, KEY_EQUAL, KEY_PLUS, KEY_KP_ADD, KEY_MINUS, KEY_KP_SUBTRACT, KEY_0, KEY_KP_0, KEY_S]):
 		return  # Live mode shows the show: no edits behind the user's back
 	if live and k.keycode == KEY_ESCAPE:
 		set_live(false)
@@ -1138,6 +1145,91 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		open_arrange()
 	elif k.keycode == KEY_L:
 		set_live(not live)
+	elif k.keycode == KEY_H and not cmd:
+		set_highlight(not highlight)
 	else:
 		return
 	get_viewport().set_input_as_handled()
+
+
+# ---------------------------------------------------------------- test light
+# Light fixtures from inside the app, on top of incoming DMX (not saved).
+
+func set_highlight(on: bool) -> void:
+	highlight = on
+	_update_test_light()
+	_sel_dirty = true
+	_update_status()
+
+
+func clear_test_light() -> void:
+	highlight = false
+	test_vals.clear()
+	_update_test_light()
+	_sel_dirty = true
+	_update_status()
+
+
+func set_test_value(key: String, v: float) -> void:
+	for uid in selection:
+		var it = rig.get_item(uid)
+		if it == null or it.kind != "fixture":
+			continue
+		if not test_vals.has(uid):
+			test_vals[uid] = {}
+		test_vals[uid][key] = v
+	_update_test_light()
+
+
+func _update_test_light() -> void:
+	var t := {}
+	for uid in test_vals:
+		t[uid] = test_vals[uid]
+	if highlight:
+		for uid in selection:
+			t[uid] = {"highlight": true}
+	scene.test_light = t
+
+
+func _test_light_text() -> String:
+	var parts: PackedStringArray = []
+	if highlight:
+		parts.append("HIGHLIGHT")
+	if not test_vals.is_empty():
+		parts.append("Test light on %d" % test_vals.size())
+	return " · ".join(parts)
+
+
+func _test_light_section(fx: Array) -> void:
+	var head := UI.hbox(6)
+	var cap := UI.caps("Test light")
+	cap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(cap)
+	var hb := UI.button("Highlight (H)", Callable(), true)
+	hb.button_pressed = highlight
+	hb.toggled.connect(func(on): set_highlight(on))
+	head.add_child(hb)
+	if highlight or not test_vals.is_empty():
+		head.add_child(UI.button("Clear", clear_test_light))
+	_sel_box.add_child(head)
+	var first: Dictionary = test_vals.get(fx[0].uid, {})
+	for k in [["dim", "Dimmer", 0.0], ["r", "Red", 1.0], ["g", "Green", 1.0], ["b", "Blue", 1.0],
+			["pan", "Pan", 0.5], ["tilt", "Tilt", 0.5], ["zoom", "Zoom", 0.5]]:
+		var key: String = k[0]
+		var hr := UI.hbox(8)
+		var l := UI.label(k[1], UI.DIM if not first.has(key) else UI.TEXT)
+		l.custom_minimum_size = Vector2(64, 0)
+		hr.add_child(l)
+		var s := HSlider.new()
+		s.min_value = 0
+		s.max_value = 1
+		s.step = 0.005
+		s.value = first.get(key, k[2])
+		s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		s.custom_minimum_size = Vector2(0, 26)
+		s.value_changed.connect(func(v):
+			l.add_theme_color_override("font_color", UI.TEXT)
+			set_test_value(key, v)
+			_update_status())
+		hr.add_child(s)
+		_sel_box.add_child(hr)

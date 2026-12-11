@@ -391,10 +391,12 @@ func _update_highlight() -> void:
 
 ## Reads this fixture's channels from `dmx` (patched at universe/address,
 ## address 1-based) and moves/lights it.
-func apply_dmx(dmx: DmxInput, universe: int, address: int, delta: float) -> void:
+func apply_dmx(dmx: DmxInput, universe: int, address: int, delta: float, test: Dictionary = {}) -> void:
 	if fixture_type == null:
 		return
 	var data := dmx.get_universe(universe)
+	if not test.is_empty():
+		data = TestLight.apply(data, address, _mode, TestLight.override(_mode, test, fixture_type.wheels))
 	_decode(data, address)
 	_apply_axes(delta)
 	_apply_beams()

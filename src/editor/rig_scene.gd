@@ -27,6 +27,8 @@ var show_selection := true:
 		_update_selection()
 
 var _nodes := {}          # uid -> Node3D
+## Test light per fixture uid (TestLight params), set by the editor.
+var test_light := {}
 var _keys := {}           # uid -> String (rebuild key)
 var _sel_mat: StandardMaterial3D
 
@@ -317,7 +319,7 @@ func _process(delta: float) -> void:
 			continue
 		var n = _nodes.get(it.uid)
 		if n is VisFixture and (n as VisFixture).fixture_type != null:
-			(n as VisFixture).apply_dmx(dmx, int(it.universe), int(it.address), delta)
+			(n as VisFixture).apply_dmx(dmx, int(it.universe), int(it.address), delta, test_light.get(it.uid, {}))
 
 
 ## Live readout for the selection panel: attribute -> short text.

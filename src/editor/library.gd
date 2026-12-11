@@ -140,6 +140,22 @@ func _ready() -> void:
 	opts.add_child(_first_id)
 	opts.name = "FixtureOpts"
 	_body.add_child(opts)
+	# Place the chosen fixture type (Moriz: a second tap on the list was not obvious).
+	var acts := UI.hbox(6)
+	acts.name = "PlaceActs"
+	var place := UI.button("Place in view…", func(): _place_chosen(false))
+	place.add_theme_stylebox_override("normal", UI.box(UI.YELLOW))
+	place.add_theme_stylebox_override("hover", UI.box(UI.YELLOW.lightened(0.1)))
+	place.add_theme_color_override("font_color", Color("#111"))
+	place.add_theme_color_override("font_hover_color", Color("#111"))
+	place.tooltip_text = "Then tap a spot in any view (or drag the entry into a view)"
+	place.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	acts.add_child(place)
+	var now := UI.button("Add at centre", func(): _place_chosen(true))
+	now.tooltip_text = "Adds them in a row at 6 m above the centre, selected, ready for Arrange (A)"
+	now.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	acts.add_child(now)
+	_body.add_child(acts)
 	var imp := UI.button("Import .gdtf file…", _open_import)
 	imp.name = "Import"
 	_body.add_child(imp)
@@ -147,7 +163,7 @@ func _ready() -> void:
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_body.add_child(_status)
 	var foot := UI.hbox(6)
-	var hint := UI.label("Drag into a view, or tap an entry and then tap a spot.", UI.DIM, 12)
+	var hint := UI.label("Drag into a view, or choose an entry, set mode and qty, then Place.", UI.DIM, 12)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD
 	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	foot.add_child(hint)
@@ -176,6 +192,7 @@ func _rebuild() -> void:
 	_search.visible = fx and (not share or _share.has_account())
 	_search.placeholder_text = "Search GDTF Share (manufacturer, name)" if share else "Search fixtures"
 	_body.get_node("FixtureOpts").visible = fx and (not share or _chosen != "")
+	_body.get_node("PlaceActs").visible = fx and _chosen != ""
 	_body.get_node("Import").visible = fx and not share
 	_credit.visible = share
 	_body.get_node("Scroll").visible = not share or _share.has_account()
@@ -419,6 +436,17 @@ func _pick(data: Dictionary) -> void:
 		return  # first tap chooses (mode, qty); second tap arms placement
 	ed.pending_add = _pending(data)
 	hide()
+
+
+func _place_chosen(now: bool) -> void:
+	if _chosen == "":
+		return
+	var d := _pending({"kind": "fixture", "path": _chosen, "name": display_name(_chosen)})
+	ed.pending_add = d
+	hide()
+	if now:
+		var n := int(d.get("qty", 1))
+		ed.place_pending(Vector3(-(n - 1) * 0.5, 6.0, 0.0), ed.panes[0])
 
 
 func _pending(data: Dictionary) -> Dictionary:

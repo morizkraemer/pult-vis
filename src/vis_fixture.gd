@@ -300,11 +300,22 @@ func _add_beam(n: Node3D, g: Dictionary) -> void:
 	lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	lens.rotation.x = PI / 2.0
 	lens.position.z = -0.003
+	# Line sources (LED tubes, battens): a long, thin beam model glows along
+	# its whole length instead of a round lens.
+	var m: Dictionary = fixture_type.models.get(String(g.get("model", "")), {})
+	var dims := Vector3(float(m.get("length", 0.0)), float(m.get("width", 0.0)), float(m.get("height", 0.0)))
+	if dims.x > 0.0 and dims.y > 0.0 and dims.z > 0.0 and maxf(dims.x, dims.y) >= 4.0 * maxf(minf(dims.x, dims.y), dims.z):
+		var bm := BoxMesh.new()
+		bm.size = dims * 1.01
+		lens.mesh = bm
+		lens.rotation = Vector3.ZERO
+		lens.position = Vector3.ZERO
+		lens.set_meta("line", true)
 	n.add_child(lens)
 	_beams.append({"node": n, "main": main, "light": main.light, "cone": main.cone, "halo": main.halo,
 		"facets": [], "prism_key": "", "holder": null, "lens_mat": lens_mat,
 		"base_angle": angle, "field_ratio": field / angle, "gdtf_angle": angle, "gdtf_ratio": field / angle,
-		"lumens": lumens, "radius": radius, "rot": {}, "wheel_pos": {}})
+		"lumens": lumens, "radius": radius, "rot": {}, "wheel_pos": {}, "line": lens.has_meta("line")})
 
 
 ## Light + cone + halo under one pivot (beam along the pivot's -Z). Turning
@@ -641,7 +652,9 @@ func _apply_beams(delta: float = 0.0) -> void:
 		# Hot lens: over 1.0 so it blooms.
 		var lm: float = sqrt(b.lumens / 7000.0)
 		var lc := col.linear_to_srgb() if intensity > 0.002 else Color(0.02, 0.02, 0.025)
-		(b.lens_mat as StandardMaterial3D).albedo_color = lc * ((1.0 + 7.0 * intensity * clampf(lm, 0.3, 2.0)) if intensity > 0.002 else 1.0)
+		# A long tube is a big glowing area: much less over-bright, or bloom turns any colour white.
+		var hot := (1.0 + (1.2 if b.line else 7.0) * intensity * clampf(lm, 0.3, 2.0)) if intensity > 0.002 else 1.0
+		(b.lens_mat as StandardMaterial3D).albedo_color = lc * hot
 
 
 ## Wheel slot under channel `key` (Color1, Gobo2 …): {wheel, slot (1-based),

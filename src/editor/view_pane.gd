@@ -289,6 +289,27 @@ func _handles() -> Array:
 	return out
 
 
+## Rotate gizmo rings, one per axis (null = not shown). A ring is drawn in
+## the plane its axis is normal to, so the axis that points at the camera
+## (Y in Top) shows as a full circle and edge-on rings (a line) are hidden.
+func _rot_rings() -> Array:
+	var out := [null, null, null]
+	var c := _sel_center()
+	if not _visible_pt(c):
+		return out
+	var ppm := 0.0   # screen pixels per metre at the gizmo
+	for i in 3:
+		ppm = maxf(ppm, _axis_screen(c, AXES[i])[1])
+	if ppm < 0.001:
+		return out
+	var to_cam: Vector3 = (cam.global_position - c).normalized() if view == "Perspective" else cam.global_basis.z
+	for i in 3:
+		if view != "Perspective" and absf((AXES[i] as Vector3).dot(to_cam)) < 0.2:
+			continue  # ortho, seen edge-on: just a line over the move arrows
+		out[i] = _ring(c, i, HANDLE_PX / ppm)
+	return out
+
+
 func _ring(c: Vector3, i: int, radius_m: float) -> PackedVector2Array:
 	var pts := PackedVector2Array()
 	var a: Vector3 = AXES[i]
@@ -304,16 +325,20 @@ func _ring(c: Vector3, i: int, radius_m: float) -> PackedVector2Array:
 func _hit_handle(p: Vector2) -> int:
 	if ed.selection.is_empty() or ed.tool == "select":
 		return -1
+	if ed.tool == "rotate":
+		var rings := _rot_rings()
+		for i in 3:
+			var ring = rings[i]
+			if ring == null:
+				continue
+			for k in (ring as PackedVector2Array).size() - 1:
+				if Geometry2D.get_closest_point_to_segment(p, ring[k], ring[k + 1]).distance_to(p) < HIT_PX:
+					return i
+		return -1
 	var hs := _handles()
-	var c := _sel_center()
 	for i in 3:
 		if hs[i] == null:
 			continue
-		if ed.tool == "rotate":
-			var ring := _ring(c, i, HANDLE_PX / hs[i][2])
-			for k in ring.size() - 1:
-				if Geometry2D.get_closest_point_to_segment(p, ring[k], ring[k + 1]).distance_to(p) < HIT_PX:
-					return i
 		else:
 			if Geometry2D.get_closest_point_to_segment(p, hs[i][0], hs[i][1]).distance_to(p) < HIT_PX:
 				return i
@@ -360,9 +385,13 @@ func _draw_overlay() -> void:
 	if not _visible_pt(c):
 		return
 	var hs := _handles()
+	var rings := _rot_rings() if ed.tool == "rotate" else []
 	var p0 := _screen(c)
 	for i in 3:
-		if hs[i] == null:
+		if ed.tool == "rotate":
+			if rings[i] == null:
+				continue
+		elif hs[i] == null:
 			continue
 		var col: Color = AXIS_COL[i]
 		if _axis == i and _mode.ends_with("_axis"):
@@ -374,7 +403,7 @@ func _draw_overlay() -> void:
 				var n := Vector2(-d.y, d.x)
 				o.draw_colored_polygon(PackedVector2Array([hs[i][1] + d * 14, hs[i][1] + n * 7, hs[i][1] - n * 7]), col)
 			"rotate":
-				o.draw_polyline(_ring(c, i, HANDLE_PX / hs[i][2]), col, 2.5, true)
+				o.draw_polyline(rings[i], col, 2.5, true)
 			"scale":
 				o.draw_line(hs[i][0], hs[i][1], col, 3.0, true)
 				o.draw_rect(Rect2(hs[i][1] - Vector2(6, 6), Vector2(12, 12)), col)

@@ -243,7 +243,10 @@ void main() {
 		float t0 = max(seg.x, hmin);
 		float t1 = min(seg.y, hmax);
 		if (t1 <= t0) continue;
-		int ns = P.counts.z;
+		// Washes (beam over 90 deg): smooth profile, no edge to resolve, but the
+		// cone fills the whole view. A third of the samples (jittered and
+		// blended over frames) looks the same and keeps tubes/washes cheap.
+		int ns = tn > 1.0 ? max(3, P.counts.z / 3) : P.counts.z;
 		float dt = (t1 - t0) / float(ns);
 		float field_r = pow(3.3219, 1.0 / nexp);
 		int row = int(L.misc.x);

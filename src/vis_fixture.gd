@@ -724,6 +724,11 @@ const LOW_MAX_CONE_DEG := 60.0
 func _merge_lights() -> void:
 	var nb := _beams.size()
 	if nb <= MAX_LIGHTS_PER_FIXTURE:
+		# Tube pairs and other line sources: one haze-scatter beam per fixture
+		# (they sit centimetres apart; wide scatter beams are the costly ones).
+		for b in _beams:
+			if b.line:
+				(b.main.cone as Node).set_meta("scatter_group", "%d:line" % get_instance_id())
 		return
 	var per := ceili(float(nb) / MAX_LIGHTS_PER_FIXTURE)
 	# Low quality draws beams with one cone mesh each (no scatter pass), so

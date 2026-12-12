@@ -115,12 +115,12 @@ func _process(_delta: float) -> void:
 	effect.time_s = Time.get_ticks_msec() / 1000.0
 	effect.noise_tex = RenderingServer.texture_get_rd_texture(HazeBox.noise_texture().get_rid())
 	effect.occ_tex = RenderingServer.texture_get_rd_texture(BeamFX._occ_texture().get_rid())
-	# Beams
-	var buf := PackedByteArray()
-	var n := 0
+	# Beams. Cells of one multi-cell fixture group (pixel bars, tubes; see
+	# VisFixture._merge_lights) become one scatter beam each: the per-pixel
+	# cost grows with the number of beams.
+	var entries: Array = []
+	var groups := {}
 	for cone in get_tree().get_nodes_in_group(BeamFX.GROUP):
-		if n >= ScatterFX.MAX_LIGHTS:
-			break
 		var mi := cone as MeshInstance3D
 		if mi == null or not mi.is_visible_in_tree():
 			continue
@@ -129,7 +129,25 @@ func _process(_delta: float) -> void:
 		if c == null or inten == null or float(inten) <= 0.0005:
 			continue
 		var col: Color = (c as Color).srgb_to_linear() * float(inten)
+		var gk = mi.get_meta("scatter_group") if mi.has_meta("scatter_group") else null
+		if gk != null and groups.has(gk):
+			var g: Dictionary = entries[groups[gk]]
+			g.col += col
+			g.pos += mi.global_position
+			g.n += 1
+			continue
+		if entries.size() >= ScatterFX.MAX_LIGHTS:
+			continue
+		if gk != null:
+			groups[gk] = entries.size()
+		entries.append({"mi": mi, "col": col, "pos": mi.global_position, "n": 1})
+	var buf := PackedByteArray()
+	var n := 0
+	for en in entries:
+		var mi: MeshInstance3D = en.mi
+		var col: Color = en.col
 		var xf := mi.global_transform
+		var origin: Vector3 = en.pos / float(en.n)
 		var bx := xf.basis.x.normalized()
 		var by := xf.basis.y.normalized()
 		var bz := xf.basis.z.normalized()
@@ -142,12 +160,12 @@ func _process(_delta: float) -> void:
 		var off := buf.size()
 		buf.resize(off + ScatterFX.LIGHT_BYTES)
 		var vals := [
-			xf.origin.x, xf.origin.y, xf.origin.z, _f(mi, "beam_lens_radius", 0.07),
+			origin.x, origin.y, origin.z, _f(mi, "beam_lens_radius", 0.07),
 			bx.x, bx.y, bx.z, _f(mi, "beam_tan", 0.15),
 			by.x, by.y, by.z, _f(mi, "beam_field", 1.25),
 			bz.x, bz.y, bz.z, _f(mi, "beam_exp", 4.0),
 			col.r, col.g, col.b, _f(mi, "beam_length", 20.0),
-			float(row) if row != null else -1.0, float(slot), float(rot) if rot != null else 0.0, 0.0]
+			float(row) if row != null and en.n == 1 else -1.0, float(slot), float(rot) if rot != null else 0.0, 0.0]
 		for i in vals.size():
 			buf.encode_float(off + i * 4, vals[i])
 		n += 1

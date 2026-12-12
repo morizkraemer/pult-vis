@@ -82,6 +82,8 @@ func setup(t: GdtfType, mode: String) -> void:
 	if _root:
 		_root.queue_free()
 	_nodes.clear()
+	_chains.clear()
+	_idle_key = []
 	_free_occlusion()
 	_beams.clear()
 	_axes.clear()
@@ -355,6 +357,7 @@ func _make_emitter(parent: Node3D, angle: float, field: float, radius: float) ->
 ## Beam/field angle override (degrees, 0 = from the GDTF). Some GDTFs are
 ## wrong: the Alpha Beam 700 one says 25° wash, the real fixture is 6.6°.
 func set_optics(beam_deg: float, field_deg: float) -> void:
+	_idle_key = []
 	for b in _beams:
 		var ang: float = clampf(beam_deg, 0.5, 120.0) if beam_deg > 0.0 else float(b.gdtf_angle)
 		b.base_angle = ang
@@ -454,11 +457,25 @@ func apply_dmx(dmx: DmxInput, universe: int, address: int, delta: float, test: D
 	if fixture_type == null:
 		return
 	var data := dmx.get_universe(universe)
+	# Idle skip: same DMX, same test light, not moved and nothing animating
+	# (strobe, spinning wheel, rotating gobo, pan/tilt still easing) = the
+	# frame would come out identical. Most of a static look costs nothing then.
+	var a0 := maxi(0, address - 1)
+	var key := [data.slice(a0, a0 + channel_count()), test.hash(), global_transform, StageScript.current_quality()]
+	if not _animating and key == _idle_key:
+		return
+	_idle_key = key
+	_animating = false
 	if not test.is_empty():
 		data = TestLight.apply(data, address, _mode, TestLight.override(_mode, test, fixture_type.wheels))
 	_decode(data, address)
 	_apply_axes(delta)
 	_apply_beams(delta)
+
+
+## Forces the next apply_dmx to recompute (optics, setup changed).
+func invalidate() -> void:
+	_idle_key = []
 
 
 func _decode(data: PackedByteArray, address: int) -> void:
@@ -511,6 +528,11 @@ func _apply_axes(delta: float) -> void:
 			ax.ttilt = vals.Tilt.phys
 		ax.pan = lerpf(ax.pan, ax.tpan, k)
 		ax.tilt = lerpf(ax.tilt, ax.ttilt, k)
+		if absf(ax.pan - ax.tpan) > 0.01 or absf(ax.tilt - ax.ttilt) > 0.01:
+			_animating = true
+		else:
+			ax.pan = ax.tpan
+			ax.tilt = ax.ttilt
 		var b: Basis = ax.rest
 		# GDTF: pan turns about the axis' Z, tilt about its X.
 		b = b * Basis(Vector3(0, 0, 1), deg_to_rad(ax.pan)) * Basis(Vector3(1, 0, 0), deg_to_rad(ax.tilt))
@@ -518,28 +540,44 @@ func _apply_axes(delta: float) -> void:
 
 
 ## Nearest value for `attr` on the beam's geometry or one of its parents.
-func _lookup(n: Node, attr: String) -> Variant:
+## Geometry names from `n` up to the fixture root (nearest first), cached:
+## the tree walk was a big part of the per-frame CPU cost.
+var _chains := {}
+var _idle_key: Array = []
+var _animating := false
+
+func _chain(n: Node) -> PackedStringArray:
+	var c = _chains.get(n)
+	if c != null:
+		return c
+	var out := PackedStringArray()
 	var p := n
 	while p != null and p != self:
 		if p.has_meta("gdtf_name"):
-			var vals: Dictionary = _values.get(p.get_meta("gdtf_name"), {})
-			if vals.has(attr):
-				return vals[attr]
+			out.append(String(p.get_meta("gdtf_name")))
 		p = p.get_parent()
+	_chains[n] = out
+	return out
+
+
+func _lookup(n: Node, attr: String) -> Variant:
+	for g in _chain(n):
+		var vals = _values.get(g)
+		if vals != null and (vals as Dictionary).has(attr):
+			return vals[attr]
 	return null
 
 
 func _collect(n: Node, prefix: String) -> Dictionary:
 	# All attributes starting with prefix, nearest geometry wins.
 	var out := {}
-	var p := n
-	while p != null and p != self:
-		if p.has_meta("gdtf_name"):
-			var vals: Dictionary = _values.get(p.get_meta("gdtf_name"), {})
-			for a in vals:
-				if String(a).begins_with(prefix) and not out.has(a):
-					out[a] = vals[a]
-		p = p.get_parent()
+	for g in _chain(n):
+		var vals = _values.get(g)
+		if vals == null:
+			continue
+		for a in vals:
+			if String(a).begins_with(prefix) and not out.has(a):
+				out[a] = vals[a]
 	return out
 
 
@@ -564,6 +602,7 @@ func _apply_beams(delta: float = 0.0) -> void:
 			if a.contains("Strobe"):
 				var hz: float = sh.phys if sh.phys > 0.2 and sh.phys < 60.0 else lerpf(1.0, 20.0, sh.frac)
 				level *= 1.0 if fmod(t * hz, 1.0) < 0.25 else 0.0
+				_animating = true
 			elif nm.contains("close") or (a == "Shutter1" and nm.contains("blackout")):
 				level = 0.0
 		# Colour: additive emitters, else white; then CMY, CTO and wheels.
@@ -671,6 +710,44 @@ func _apply_beams(delta: float = 0.0) -> void:
 		# A long tube is a big glowing area: much less over-bright, or bloom turns any colour white.
 		var hot := (1.0 + (1.2 if b.line else 7.0) * intensity * clampf(lm, 0.3, 2.0)) if intensity > 0.002 else 1.0
 		(b.lens_mat as StandardMaterial3D).albedo_color = lc * hot
+	_merge_lights()
+
+
+## Pixel bars, tube pairs and other multi-cell fixtures: more than 4 beams
+## share at most 4 lights (and 4 haze-scatter beams, see ScatterRig), each at
+## the middle of its group with the summed energy. 16 spotlights per bar were
+## the main frame-rate cost (Moriz, 12 Dec). Lenses stay per cell.
+const MAX_LIGHTS_PER_FIXTURE := 4
+
+func _merge_lights() -> void:
+	var nb := _beams.size()
+	if nb <= MAX_LIGHTS_PER_FIXTURE:
+		return
+	var per := ceili(float(nb) / MAX_LIGHTS_PER_FIXTURE)
+	for s0 in range(0, nb, per):
+		var lead: Dictionary = _beams[s0].main
+		var energy := 0.0
+		var col := Color(0, 0, 0)
+		var pos := Vector3.ZERO
+		var cnt := 0
+		for k in range(s0, mini(s0 + per, nb)):
+			var e: Dictionary = _beams[k].main
+			var l: SpotLight3D = e.light
+			(e.cone as Node).set_meta("scatter_group", "%d:%d" % [get_instance_id(), s0])
+			pos += (e.pivot as Node3D).global_position
+			cnt += 1
+			if l.visible:
+				energy += l.light_energy
+				var c := l.light_color.srgb_to_linear()
+				col += c * l.light_energy
+			if k != s0:
+				l.visible = false
+		var ll: SpotLight3D = lead.light
+		ll.visible = energy > 0.0001
+		if ll.visible:
+			ll.light_energy = energy
+			ll.light_color = (col / energy).linear_to_srgb()
+			ll.global_position = pos / cnt
 
 
 ## Wheel slot under channel `key` (Color1, Gobo2 …): {wheel, slot (1-based),
@@ -690,12 +767,15 @@ func _wheel_slot(b: Dictionary, n: Node, key: String, dt: float, t: float) -> Di
 	if a.contains("WheelSpin") or a.contains("WheelAudio") or a.contains("WheelRandom"):
 		# Spinning wheel: phys is the wheel's speed (deg/s), slots pass by.
 		var spd := clampf(float(w.phys) / 360.0 * count, -12.0, 12.0)
+		if spd != 0.0:
+			_animating = true
 		var pos: float = fposmod(float(b.wheel_pos.get(key, 0.0)) + spd * dt, float(count))
 		b.wheel_pos[key] = pos
 		out.slot = int(pos) + 1
 		out.next = pos - floorf(pos)
 	elif a.contains("Shake"):
 		var hz := clampf(float(w.phys), 0.3, 10.0)
+		_animating = true
 		out.wobble = sin(t * TAU * hz) * 12.0
 		b.wheel_pos[key] = float(int(w.slot) - 1)
 	else:
@@ -719,6 +799,8 @@ func _wheel_rotation(b: Dictionary, n: Node, family: String, idx: int, dt: float
 	var acc: float = b.rot.get(pre, 0.0)
 	if a.contains("Rotate") or a.contains("Spin"):
 		acc = fmod(acc + clampf(float(v.phys), -720.0, 720.0) * dt, 360.0)
+		if float(v.phys) != 0.0:
+			_animating = true
 	else:
 		acc = float(v.phys)
 	b.rot[pre] = acc
@@ -898,7 +980,11 @@ func _set_emitter(b: Dictionary, e: Dictionary, col_lin: Color, intensity: float
 	light.spot_angle = clampf(reach, 0.5, 89.0)
 	light.spot_angle_attenuation = clampf(n * 0.45, 0.6, 6.0)
 	light.light_projector = gobo
-	light.shadow_enabled = StageScript.light_shadows()
+	# Shadows cost a shadow-map render per light. Only real beams get them
+	# (spots, profiles, beams up to 45°); washes, tubes, pixels, prism facets
+	# and multi-cell fixtures don't (their soft light hides it anyway).
+	light.shadow_enabled = StageScript.light_shadows() and angle <= 45.0 and not b.get("line", false) \
+		and _beams.size() <= 4 and not e.has("dir")
 	var throw := _throw(e.pivot, reach, e)
 	BeamFX.shape(cone, angle, field_deg, throw)
 	if gobo != e.gobo:
@@ -966,6 +1052,7 @@ func _throw(n: Node3D, half_angle_deg: float = 0.0, b: Dictionary = {}) -> float
 	# Moving or turning (gobo/prism rotation): at most ~25 updates a second.
 	var now := Time.get_ticks_msec()
 	if not b.is_empty() and b.has("throw") and now - int(b.get("occ_t", 0)) < 40:
+		_animating = true  # come back for the update that was skipped
 		return b.throw
 	var from := n.global_position
 	var basis := n.global_basis.orthonormalized()

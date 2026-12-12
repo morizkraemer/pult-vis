@@ -95,6 +95,7 @@ func setup(t: GdtfType, mode: String) -> void:
 	if not g.is_empty():
 		_build(g, _root)
 	_add_fallback_beams()
+	_share_lumens()
 	_fit_lenses()
 	_update_highlight()
 
@@ -380,6 +381,21 @@ func _add_fallback_beams() -> void:
 			continue
 		done[gname] = true
 		_add_beam(_nodes[gname], {"beam_angle": 30.0, "lumens": 2000.0, "beam_radius": 0.03})
+
+
+## Brightness of a fixture follows sqrt(total lumens) (see _set_emitter), and
+## its beams split that by their share of the lumens. Without this a pixel bar
+## (16 x 100 lm) came out as bright as 16 small fixtures, far over one 1600 lm
+## wash. One-beam fixtures are unchanged.
+func _share_lumens() -> void:
+	var total := 0.0
+	for b in _beams:
+		total += float(b.lumens)
+	if total <= 0.0:
+		return
+	var whole := sqrt(total / 7000.0)
+	for b in _beams:
+		b["lm_share"] = whole * float(b.lumens) / total
 
 
 ## GDTF beams often sit inside their head's model: move the lens (and the
@@ -870,7 +886,7 @@ func _set_emitter(b: Dictionary, e: Dictionary, col_lin: Color, intensity: float
 		return
 	# Brightness grows with sqrt(lumens): a 23k lm beam is brighter than a
 	# 7k one but must not flood the whole haze (tonemapping can't take 3x).
-	var lm: float = sqrt(b.lumens / 7000.0)
+	var lm: float = b.get("lm_share", sqrt(b.lumens / 7000.0))
 	light.light_color = col
 	light.light_energy = 7000.0 * BEAM_ENERGY_PER_LM * lm * intensity
 	# Floor pool follows the same profile: the light reaches to the cone's

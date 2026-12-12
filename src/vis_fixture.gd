@@ -718,14 +718,24 @@ func _apply_beams(delta: float = 0.0) -> void:
 ## the middle of its group with the summed energy. 16 spotlights per bar were
 ## the main frame-rate cost (Moriz, 12 Dec). Lenses stay per cell.
 const MAX_LIGHTS_PER_FIXTURE := 4
+## Low quality: field angles above this get no haze cone (see _set_emitter).
+const LOW_MAX_CONE_DEG := 60.0
 
 func _merge_lights() -> void:
 	var nb := _beams.size()
 	if nb <= MAX_LIGHTS_PER_FIXTURE:
 		return
 	var per := ceili(float(nb) / MAX_LIGHTS_PER_FIXTURE)
+	# Low quality draws beams with one cone mesh each (no scatter pass), so
+	# merge those too: the group's first cone carries the summed brightness
+	# from the group's middle. Otherwise Low drew 16 cones per pixel bar and
+	# ran slower than Medium (Moriz, 12 Dec).
+	var merge_cones := not BeamFX.scatter_mode()
 	for s0 in range(0, nb, per):
 		var lead: Dictionary = _beams[s0].main
+		var lead_cone: MeshInstance3D = lead.cone
+		var cone_sum := 0.0
+		var cone_col := Color(0, 0, 0)
 		var energy := 0.0
 		var col := Color(0, 0, 0)
 		var pos := Vector3.ZERO
@@ -740,6 +750,16 @@ func _merge_lights() -> void:
 				energy += l.light_energy
 				var c := l.light_color.srgb_to_linear()
 				col += c * l.light_energy
+			if merge_cones:
+				var cn: MeshInstance3D = e.cone
+				if cn.visible and (e.light as SpotLight3D).visible:
+					var ci = cn.get_instance_shader_parameter("beam_intensity")
+					var cc = cn.get_instance_shader_parameter("beam_color")
+					if ci != null and cc != null:
+						cone_sum += float(ci)
+						cone_col += (cc as Color).srgb_to_linear() * float(ci)
+				if k != s0:
+					cn.visible = false
 			if k != s0:
 				l.visible = false
 		var ll: SpotLight3D = lead.light
@@ -748,6 +768,11 @@ func _merge_lights() -> void:
 			ll.light_energy = energy
 			ll.light_color = (col / energy).linear_to_srgb()
 			ll.global_position = pos / cnt
+		if merge_cones and cone_sum > 0.0001:
+			lead_cone.visible = true
+			lead_cone.set_instance_shader_parameter("beam_intensity", cone_sum)
+			lead_cone.set_instance_shader_parameter("beam_color", (cone_col / cone_sum).linear_to_srgb())
+			lead_cone.global_position = pos / cnt
 
 
 ## Wheel slot under channel `key` (Color1, Gobo2 …): {wheel, slot (1-based),
@@ -962,7 +987,11 @@ func _set_emitter(b: Dictionary, e: Dictionary, col_lin: Color, intensity: float
 	var on := intensity > 0.002
 	var col := col_lin.linear_to_srgb() if col_lin.r + col_lin.g + col_lin.b > 0.0 else Color(0, 0, 0)
 	light.visible = on
-	cone.visible = on
+	# Low has no scatter pass: every cone is ray-marched at full resolution, and
+	# a wide wash covers most of the screen, so 20 of them overlap everywhere.
+	# Low leaves wash cones out (their haze is faint anyway); the light still
+	# lights the floor and the lens still glows.
+	cone.visible = on and (BeamFX.scatter_mode() or angle * field_ratio <= LOW_MAX_CONE_DEG)
 	halo.visible = on
 	if not on:
 		return

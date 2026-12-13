@@ -34,7 +34,7 @@ func _go() -> void:
 		_t_mode_change, _t_dmx_16bit_pan, _t_strobe_and_wheel, _t_save_load_gdtf,
 		_t_array_dialog_safety, _t_live_keys, _t_sheet_edit, _t_ui_scale, _t_gdtf_files,
 		_t_scale_rotated_box, _t_alt_drag_one_step, _t_geometry_refs, _t_title_and_quit, _t_drag_on_floor,
-		_t_test_light, _t_features,
+		_t_test_light, _t_features, _t_hidden_pause,
 	]
 	_run()
 
@@ -616,3 +616,15 @@ func _t_features() -> void:
 	var r2 := Rig.new()
 	check(r2.load_file(f) == OK and r2.fixtures().any(func(it): return absf(float(it.get("beam_angle", 0)) - 6.6) < 0.01), "optics saved in .pultvis")
 	ed.rig.remove([uid])
+
+
+func _t_hidden_pause() -> void:
+	# Window not visible: scene stops, loop at 5 fps, DMX input keeps running.
+	ed.set_hidden(true)
+	check(ed.scene.process_mode == Node.PROCESS_MODE_DISABLED, "hidden: scene paused")
+	check(not ed.scene.can_process(), "hidden: scene can't process")
+	check(Engine.max_fps == 5, "hidden: 5 fps")
+	check(ed.dmx.can_process(), "hidden: DMX input still runs")
+	ed.set_hidden(false)
+	check(ed.scene.can_process(), "visible: scene runs again")
+	check(Engine.max_fps == 0, "visible: fps uncapped")

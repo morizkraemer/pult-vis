@@ -1011,6 +1011,9 @@ func _focus_in_panel() -> bool:
 
 
 func _process(delta: float) -> void:
+	_check_visibility()
+	if _hidden:
+		return
 	_tick += delta
 	if _list_dirty:
 		_rebuild_list()
@@ -1052,6 +1055,28 @@ func _place_overlays() -> void:
 		_arrange.position = Vector2(size.x - _arrange.size.x - 24, _top.size.y + 24)
 	_sheet.position = Vector2(0, top_h)
 	_sheet.size = Vector2(size.x, size.y - top_h)
+
+
+## Background pause (Moriz, 13 Dec): when the window can't be seen
+## (minimized, fully covered by other windows, other Space) Godot already
+## stops drawing on macOS (occlusion state), but the main loop kept running
+## the scene, DMX decode and haze setup ~140 times a second. Now the loop
+## drops to 5 fps and the scene stops updating until the window shows again.
+## DMX is still read, so it is current the moment it comes back.
+var _hidden := false
+
+func _check_visibility() -> void:
+	set_hidden(not DisplayServer.window_can_draw())
+
+
+func set_hidden(h: bool) -> void:
+	if h == _hidden:
+		return
+	_hidden = h
+	Engine.max_fps = 5 if h else 0
+	# The 3D scene (fixtures, haze, scatter setup) stops; DmxInput is not
+	# inside it and keeps draining the sockets.
+	scene.process_mode = Node.PROCESS_MODE_DISABLED if h else Node.PROCESS_MODE_INHERIT
 
 
 func _notification(what: int) -> void:

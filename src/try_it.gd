@@ -151,6 +151,7 @@ func _add_object(o: Dictionary) -> void:
 		var pm := PlaneMesh.new()
 		pm.size = Vector2(size[0], size[1])
 		mi.mesh = pm
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		shape.size = Vector3(size[0], 0.02, size[1])
 	else:
 		var bm := BoxMesh.new()

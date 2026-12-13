@@ -518,6 +518,8 @@ func _t_drag_on_floor() -> void:
 	var plane: Dictionary = ed.rig.objects().filter(func(it): return it.kind == "plane")[0]
 	var p: Vector2 = persp.cam.unproject_position(Vector3(4, 0, 6))
 	check(persp.pick(p) == plane.uid, "perspective click lands on the floor")
+	var pmat := (ed.scene.node_for(plane.uid).get_node("Mesh") as MeshInstance3D).material_override as BaseMaterial3D
+	check(pmat.cull_mode == BaseMaterial3D.CULL_DISABLED, "planes are solid from both sides")
 	var yaw: float = persp.orbit._yaw
 	var n: int = ed.rig._undo.size()
 	_drag(persp, p, p + Vector2(120, 0))

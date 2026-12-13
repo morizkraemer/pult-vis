@@ -158,6 +158,9 @@ func _build_solid(kind: String) -> Node3D:
 		mat.albedo_color = Color(0.09, 0.09, 0.095)
 		mat.roughness = 0.2
 		mat.metallic_specular = 0.7
+		# Both sides: a plane used as a ceiling, wall or screen must not turn
+		# see-through when viewed from below or behind (Moriz, 13 Dec).
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	else:
 		mi.mesh = BoxMesh.new()
 		mat.albedo_color = Color(0.14, 0.14, 0.15)

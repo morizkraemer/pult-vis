@@ -1066,7 +1066,22 @@ func _place_overlays() -> void:
 var _hidden := false
 
 func _check_visibility() -> void:
-	set_hidden(not DisplayServer.window_can_draw())
+	set_hidden(not DisplayServer.window_can_draw() or _mostly_off_screen())
+
+
+## AeroSpace (tiling window manager) doesn't use Spaces: it parks windows of
+## other workspaces in a screen corner with only a sliver showing, which macOS
+## still reports as visible. Under 5 % of the window on any screen = hidden.
+static func _mostly_off_screen() -> bool:
+	var wr := Rect2i(DisplayServer.window_get_position(), DisplayServer.window_get_size())
+	var area := wr.get_area()
+	if area <= 0:
+		return false
+	var shown := 0
+	for i in DisplayServer.get_screen_count():
+		var sr := Rect2i(DisplayServer.screen_get_position(i), DisplayServer.screen_get_size(i))
+		shown += wr.intersection(sr).get_area()
+	return shown < area * 0.05
 
 
 func set_hidden(h: bool) -> void:

@@ -34,7 +34,7 @@ func _go() -> void:
 		_t_mode_change, _t_dmx_16bit_pan, _t_strobe_and_wheel, _t_save_load_gdtf,
 		_t_array_dialog_safety, _t_live_keys, _t_sheet_edit, _t_ui_scale, _t_gdtf_files,
 		_t_scale_rotated_box, _t_alt_drag_one_step, _t_geometry_refs, _t_title_and_quit, _t_drag_on_floor,
-		_t_test_light, _t_features, _t_hidden_pause,
+		_t_test_light, _t_features, _t_hidden_pause, _t_strobe_frames,
 	]
 	_run()
 
@@ -630,3 +630,17 @@ func _t_hidden_pause() -> void:
 	ed.set_hidden(false)
 	check(ed.scene.can_process(), "visible: scene runs again")
 	check(Engine.max_fps == 0, "visible: fps uncapped")
+
+
+func _t_strobe_frames() -> void:
+	# Every flash gets a frame: 10 Hz at 30 fps = every 3rd frame, 20 Hz at
+	# 30 fps = alternating (capped at half the frame rate).
+	var fx := VisFixture.new()
+	for c in [[10.0, 30.0, 20], [20.0, 30.0, 30], [20.0, 60.0, 20]]:
+		var b := {}
+		var on := 0
+		for i in 60:
+			if fx._strobe(b, "Shutter1Strobe", c[0], 1.0 / c[1]) > 0.5:
+				on += 1
+		check(on == c[2], "strobe %d Hz at %d fps: %d of 60 frames lit (want %d)" % [c[0], c[1], on, c[2]])
+	fx.free()

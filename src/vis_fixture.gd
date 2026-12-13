@@ -506,10 +506,15 @@ func _decode(data: PackedByteArray, address: int) -> void:
 		var frac := clampf(float(v - f.dmx_from) / float(span), 0.0, 1.0)
 		var phys: float = lerpf(f.physical_from, f.physical_to, frac)
 		var slot := 0
+		var set_name := ""
+		var set_frac := frac
 		for s in f.sets:
-			if s.dmx_from <= v and v <= s.dmx_to and s.slot > 0:
-				slot = s.slot
-		var info := {"attr": f.attribute, "name": f.name, "phys": phys, "frac": frac, "wheel": f.wheel, "slot": slot, "chan": ch.attribute}
+			if s.dmx_from <= v and v <= s.dmx_to:
+				if s.slot > 0:
+					slot = s.slot
+				set_name = String(s.get("name", ""))
+				set_frac = clampf(float(v - s.dmx_from) / float(maxi(1, s.dmx_to - s.dmx_from)), 0.0, 1.0)
+		var info := {"attr": f.attribute, "name": f.name, "phys": phys, "frac": frac, "wheel": f.wheel, "slot": slot, "chan": ch.attribute, "set": set_name, "set_frac": set_frac}
 		var g: String = ch.geometry
 		if not _values.has(g):
 			_values[g] = {}
@@ -599,11 +604,19 @@ func _apply_beams(delta: float = 0.0) -> void:
 			var nm: String = String(sh.name).to_lower()
 			# The function's attribute says what it does (Shutter1, Shutter1Strobe,
 			# Shutter1StrobePulse…); names like "No strobe" can't be trusted.
+			var sn: String = String(sh.get("set", "")).to_lower()
 			if a.contains("Strobe"):
 				var hz: float = sh.phys if sh.phys > 0.2 and sh.phys < 60.0 else lerpf(1.0, 20.0, sh.frac)
-				level *= 1.0 if fmod(t * hz, 1.0) < 0.25 else 0.0
-				_animating = true
-			elif nm.contains("close") or (a == "Shutter1" and nm.contains("blackout")):
+				level *= _strobe(b, a, hz, dt)
+			elif a == "Shutter1" and (sn.contains("strobe") or sn.contains("puls")) \
+					and not sn.contains("open") and not sn.contains("no "):
+				# One function with the strobe modes as channel sets (Remus):
+				# speed from the position inside the set.
+				var kind := "Shutter1StrobeRandom" if sn.contains("rnd") or sn.contains("random") else \
+					("Shutter1StrobePulse" if sn.contains("puls") or sn.contains("impulse") else "Shutter1Strobe")
+				level *= _strobe(b, kind, lerpf(1.0, 20.0, float(sh.get("set_frac", sh.frac))), dt)
+			elif nm.contains("close") or (a == "Shutter1" and nm.contains("blackout")) \
+					or (a == "Shutter1" and (sn.contains("off") or sn.contains("closed") or sn.contains("blackout"))):
 				level = 0.0
 		# Colour: additive emitters, else white; then CMY, CTO and wheels.
 		var col := Color(0, 0, 0)
@@ -711,6 +724,32 @@ func _apply_beams(delta: float = 0.0) -> void:
 		var hot := (1.0 + (1.2 if b.line else 7.0) * intensity * clampf(lm, 0.3, 2.0)) if intensity > 0.002 else 1.0
 		(b.lens_mat as StandardMaterial3D).albedo_color = lc * hot
 	_merge_lights()
+
+
+## Strobe level for this frame (0..1). The flash phase is accumulated per
+## beam, and every flash gets at least one drawn frame: sampling "is the 25 %
+## on-time now?" at 20-60 fps missed most flashes of a fast strobe or beat
+## into a slow wobble (Moriz, 13 Dec). Above half the frame rate the visible
+## rate is capped there, so it alternates on/off instead of freezing.
+func _strobe(b: Dictionary, attr: String, hz: float, dt: float) -> float:
+	_animating = true
+	if dt <= 0.0:
+		return 1.0
+	var shown := minf(hz, 0.5 / dt)
+	var step := shown * dt
+	if attr.contains("Random"):
+		step *= randf_range(0.3, 1.7)
+	var ph: float = float(b.get("strobe_ph", 0.0))
+	var nph := ph + step
+	b.strobe_ph = fmod(nph, 1000.0)
+	var f := nph - floorf(nph)
+	if attr.contains("PulseOpen"):
+		return f                       # snaps off, ramps up
+	if attr.contains("Pulse"):
+		return 1.0 - f                 # snaps on, fades out (PulseClose, Pulse)
+	# A new flash started inside this frame (fast strobes: one frame per
+	# flash), or, when frames are short enough, the 25 % on-time.
+	return 1.0 if floorf(nph + 1e-6) > floorf(ph + 1e-6) or (step < 0.25 and f < 0.25) else 0.0
 
 
 ## Pixel bars, tube pairs and other multi-cell fixtures: more than 4 beams

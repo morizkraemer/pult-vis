@@ -831,9 +831,25 @@ func set_live(on: bool) -> void:
 		_toggle_max(panes[1])
 		panes[1].set_rendered(true)
 	else:
+		set_fullscreen(false)
 		set_layout(layout)
 	for p in panes:
 		p.refresh()
+
+
+## Fullscreen only in live mode (F or the button): leaving live mode puts the
+## window back the way it was.
+var _fs_button: Button
+
+func is_fullscreen() -> bool:
+	return get_window().mode in [Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]
+
+
+func set_fullscreen(on: bool) -> void:
+	if on != is_fullscreen():
+		get_window().mode = Window.MODE_FULLSCREEN if on else Window.MODE_WINDOWED
+	if _fs_button:
+		_fs_button.set_pressed_no_signal(on)
 
 
 func _build_live_overlay() -> void:
@@ -861,6 +877,10 @@ func _build_live_overlay() -> void:
 			else:
 				_recall_cam(key))
 		h.add_child(b)
+	_fs_button = UI.button("Fullscreen", Callable(), true, 84)
+	_fs_button.tooltip_text = "Fullscreen (F)"
+	_fs_button.toggled.connect(func(v): set_fullscreen(v))
+	h.add_child(_fs_button)
 	_live_hud = UI.label("", Color("#d8dde5"))
 	var hp := UI.panel(Color(0.1, 0.11, 0.13, 0.8), Color(0, 0, 0, 0), 6, 8)
 	hp.add_child(_live_hud)
@@ -870,7 +890,7 @@ func _build_live_overlay() -> void:
 	hp.name = "Hud"
 	_live_bar.add_child(hp)
 	var hint := UI.panel(Color(0.1, 0.11, 0.13, 0.8), Color(0, 0, 0, 0), 6, 8)
-	var hl := UI.label("Drag orbits, right-drag or two fingers pan, wheel or pinch zooms. Cam buttons: tap to recall, long-press to store.", Color("#aab2bd"), 12)
+	var hl := UI.label("Drag orbits, right-drag or two fingers pan, wheel or pinch zooms. Cam buttons: tap to recall, long-press to store. F: fullscreen.", Color("#aab2bd"), 12)
 	hint.add_child(hl)
 	hint.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
 	hint.position = Vector2(10, -46)
@@ -1143,10 +1163,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if k == null or not k.pressed or k.echo:
 		return
 	var cmd := k.ctrl_pressed or k.meta_pressed
-	if live and not (k.keycode in [KEY_L, KEY_H, KEY_ESCAPE, KEY_EQUAL, KEY_PLUS, KEY_KP_ADD, KEY_MINUS, KEY_KP_SUBTRACT, KEY_0, KEY_KP_0, KEY_S]):
+	if live and not (k.keycode in [KEY_L, KEY_H, KEY_ESCAPE, KEY_EQUAL, KEY_PLUS, KEY_KP_ADD, KEY_MINUS, KEY_KP_SUBTRACT, KEY_0, KEY_KP_0, KEY_S, KEY_F]):
 		return  # Live mode shows the show: no edits behind the user's back
 	if live and k.keycode == KEY_ESCAPE:
 		set_live(false)
+	elif live and k.keycode == KEY_F and not cmd:
+		set_fullscreen(not is_fullscreen())
 	elif cmd and k.keycode in [KEY_EQUAL, KEY_PLUS, KEY_KP_ADD]:
 		_step_ui_scale(0.1)
 	elif cmd and k.keycode in [KEY_MINUS, KEY_KP_SUBTRACT]:
